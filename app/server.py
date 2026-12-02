@@ -46,7 +46,7 @@ UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
-VERSION = "8"
+VERSION = "9"
 COOKIE = "km_session"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -448,6 +448,35 @@ def extra_job(sl, base, bands):
     return fn
 
 
+def disable_job(sl):
+    def fn(job):
+        m = master()
+        if not m:
+            job.add("no mesh master known – choose it at the top of the page", "err")
+            return False
+        job.add(f"master is {m}; only the master is written, the mesh updates the slaves")
+        changed = []
+        for r in (0, 1):
+            label = f"{BANDS[r]} {iface_name(r, sl)}"
+            try:
+                cur = APS[m].get_guest(r, sl)
+            except APError as e:
+                job.add(f"{label}: {e}", "err")
+                return False
+            if cur.get("status") != "enable":
+                job.add(f"{label}: already off on the master")
+                continue
+            if not master_write(job, f"{label} disable", lambda r=r: APS[m].set_guest(r, sl, {"status": "disable"})):
+                return False
+            changed.append(r)
+        ok = True
+        for r in (0, 1):     # check both bands, also ones that were already off on the master
+            ok &= wait_slaves(job, m, lambda w: w.get("status") != "enable",
+                              lambda h, r=r: APS[h].get_guest(r, sl), f"{BANDS[r]} {iface_name(r, sl)} off")
+        return ok
+    return fn
+
+
 def resync_job(job):
     """Compare every slave with the master; for differing slots, re-send the master's values to the master."""
     m = master()
@@ -765,6 +794,13 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and len(p) == 3 and p[:2] == ["api", "jobs"]:
                 job = JOBS.get(CURRENT_JOB["id"]) if p[2] == "current" else JOBS.get(p[2])
                 return self._send(200, job.view()) if job else self._send(404, {"error": "no such job"})
+            # /api/extra/<slot>/disable  -> switch the slot off on both bands (master only)
+            if method == "POST" and len(p) == 4 and p[:2] == ["api", "extra"] and p[3] == "disable":
+                sl = int(p[2])
+                if sl not in (1, 2):
+                    return self._send(400, {"error": "bad slot"})
+                job = start_job(f"disable extra SSID slot {sl}", disable_job(sl))
+                return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
             # /api/extra/<slot>   body: ssid, key, method, isolate, hidden, bands: {"0": bool, "1": bool}
             if method == "PUT" and len(p) == 3 and p[:2] == ["api", "extra"]:
                 sl = int(p[2])

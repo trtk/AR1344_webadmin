@@ -233,6 +233,17 @@ class TestIntegration(unittest.TestCase):
             time.sleep(0.3)
         self.assertTrue(j["ok"], j["log"])
 
+    def test_045_disable_slot_via_master(self):
+        o = self.opener()
+        time.sleep(2.5)
+        j = self.run_job(o, "POST", "/api/extra/2/disable", {})
+        self.assertTrue(j["ok"], j["log"])
+        for h in self.hosts:
+            for r in (0, 1):
+                st, g = self.call(o, "GET", f"/api/ap/{h}/guest/{r}/2")
+                self.assertEqual(g["wlan"]["status"], "disable", (h, r))
+                self.assertEqual(g["wlan"]["ssid"], "HomeIoT")        # name kept
+
     def test_05_main_ssid_via_master(self):
         o = self.opener()
         time.sleep(2.5)

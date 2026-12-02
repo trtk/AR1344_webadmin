@@ -16,6 +16,7 @@ A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh a
 - **Extra SSIDs, identical on every AP**
   - The 2 free slots per band (`wlX.2`, `wlX.3`) are managed as mesh-wide networks.
   - Saving writes the master; the app then waits until every slave has the same values.
+  - **Disable** switches a slot off on both bands, again on the master only; the name and password are kept for re-enabling.
   - Each slot shows whether it's identical on all APs or which AP differs.
   - **Check & re-sync via master** and the optional periodic check compare all APs. If one differs, they re-send the master's settings, so the mesh updates it again.
 - **Clients**

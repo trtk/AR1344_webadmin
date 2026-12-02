@@ -86,7 +86,7 @@
 <body>
 <header>
   <h1>Kaon AP manager</h1>
-  <nav class="tabs"><button data-tab="ssids" class="active">SSIDs</button><button data-tab="clients">Clients</button></nav>
+  <nav class="tabs"><button data-tab="ssids" class="active">SSIDs</button><button data-tab="clients">Clients</button><button data-tab="lag">Link aggregation</button></nav>
   <span class="muted" id="meta"></span>
   <span class="sp"></span>
   <button id="refresh">Refresh</button>
@@ -142,6 +142,16 @@
   </section>
 
   <div class="grid" id="aps"></div>
+</div>
+<div id="tab-lag" hidden>
+  <section class="panel">
+    <h2>Link aggregation (per AP)</h2>
+    <div class="warnbox">Bonds the AP's two Ethernet ports (eth0 + eth1) into one link, set up <b>separately on each AP</b> over SSH.
+      <b>Test</b> builds the bond until the next reboot, and the AP <b>reboots itself after 3 minutes unless the app can reach it over the bond</b>.
+      Only then use <b>Make permanent</b>. Before testing: put both switch ports into one LACP (802.3ad) group, plug in both cables,
+      and only use it on an AP whose uplink is wired (normally the master).</div>
+  </section>
+  <div class="grid" id="lag-aps"></div>
 </div>
 <div id="tab-clients" hidden>
   <section class="panel">
@@ -401,6 +411,7 @@ let JOB_RUNNING = false;
 function setBusy(on) {
   JOB_RUNNING = on;
   document.querySelectorAll("button[data-xsave], #x-sync, #m-apply").forEach(b => b.disabled = on);
+  if (on) document.querySelectorAll('button[data-lag="test"], button[data-lag="persist"], button[data-lag="remove"]').forEach(b => b.disabled = true);
   document.querySelectorAll("button[data-xoff]").forEach(b => b.disabled = on || b.closest("tr").dataset.on !== "1");
 }
 async function runJob(start, out, after) {
@@ -462,6 +473,84 @@ $("#x-enforce").onchange = saveEnforce;
 $("#x-interval").onchange = saveEnforce;
 setInterval(async () => { if (SETTINGS.enforce) { SETTINGS = await api("GET", "/api/settings"); showEnforce(); } }, 60000);
 
+// ---- link aggregation tab
+let LAG_LOADED = false;
+const lagId = h => "lag-" + h.replace(/[^a-z0-9]/gi, "_");
+function renderLagCards() {
+  const o = (list, v) => list.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("");
+  $("#lag-aps").innerHTML = CFG.hosts.map(h => `<section class="panel" id="${lagId(h)}" data-host="${esc(h)}">
+    <div class="card-head"><span class="dot wait"></span><span class="name">${esc(apName(h))}</span><span class="host">${esc(h)}</span>
+      <span class="role ${h === masterHost() ? "master" : "slave"}">${h === masterHost() ? "Master" : "Slave"}</span></div>
+    ${CFG.ssh_hosts.includes(h) ? `
+    <div class="lagstat muted">Loading…</div>
+    <div class="row" style="margin-top:12px">
+      <label>Mode <select class="l-mode">${o(CFG.lag.modes, "802.3ad")}</select></label>
+      <label>Hash policy <select class="l-hash">${o(CFG.lag.hashes, "layer3+4")}</select></label>
+      <label>LACP rate <select class="l-lacp">${o(CFG.lag.lacp_rates, "fast")}</select></label>
+      <label>Link check (ms) <input type="number" class="l-mii" min="10" max="1000" value="100" style="width:80px"></label>
+      <label class="chk"><input type="checkbox" class="l-fc" checked> Turn off flow cache (safer)</label>
+      <button data-lag="save">Save settings</button>
+    </div>
+    <div class="actions">
+      <button class="primary" data-lag="test">Test (auto-rollback)</button>
+      <button data-lag="persist">Make permanent</button>
+      <button class="danger" data-lag="remove">Remove bond</button>
+      <button data-lag="status">Refresh status</button>
+    </div>
+    <div class="results mono lagres"></div>` : '<div class="muted">SSH is not enabled for this AP (add it to SSH_HOSTS).</div>'}
+  </section>`).join("");
+  CFG.hosts.forEach(loadLag);
+}
+
+async function loadLag(h) {
+  const el = document.getElementById(lagId(h));
+  if (!el || !CFG.ssh_hosts.includes(h)) return;
+  const st = el.querySelector(".lagstat"), dot = el.querySelector(".dot");
+  dot.className = "dot wait"; st.textContent = "Reading status over SSH…";
+  const r = await api("GET", `/api/lag/${h}/status`);
+  const c = r.config || {};
+  el.querySelector(".l-mode").value = c.mode; el.querySelector(".l-hash").value = c.hash; el.querySelector(".l-lacp").value = c.lacp;
+  el.querySelector(".l-mii").value = c.miimon; el.querySelector(".l-fc").checked = !!c.fcoff;
+  if (!r.ok) { dot.className = "dot bad"; st.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+  dot.className = "dot ok";
+  const b = r.bond, eth = r.eth || {};
+  const ethTxt = ["eth0", "eth1"].map(e => `${e}: ${esc(eth[e]?.state || "?")}${eth[e]?.speed && eth[e].speed !== "-1" ? " " + esc(eth[e].speed) + " Mb/s" : ""}`).join(" · ");
+  const bondTxt = !b ? '<span class="badge">no bond</span> <span class="muted">normal Ethernet</span>' :
+    `<span class="badge on">bond0 active</span> ${esc(b.mode || "")}${b.hash ? " · " + esc(b.hash) : ""}${b.lacp_rate ? " · LACP " + esc(b.lacp_rate) : ""}
+     <div style="margin-top:4px">${b.slaves.map(x => `<span class="${(x.mii || "").toLowerCase() === "up" ? "okc" : "err"}">${esc(x.name)} ${esc(x.mii || "")}${x.speed ? " (" + esc(x.speed) + ")" : ""}${x.aggregator ? " agg " + esc(x.aggregator) : ""}</span>`).join(" · ")}
+     ${b.partner_mac ? `<span class="muted"> · switch ${esc(b.partner_mac)}</span>` : ""}</div>`;
+  st.className = "lagstat";
+  st.innerHTML = `<div>${bondTxt}</div>
+    <div class="muted" style="margin-top:4px">${ethTxt} · ${r.persistent ? '<b>permanent</b> (boot script installed)' : "not permanent"}${b && !r.persistent ? (r.confirmed ? " · test confirmed" : " · test NOT confirmed – will roll back") : ""}
+      · uplink: ${r.wireless_uplink?.length ? '<span class="err">wireless (' + esc(r.wireless_uplink.map(u => u.iface).join(", ")) + ")</span>" : "wired"}</div>
+    ${(r.warnings || []).map(w => `<div class="err">⚠ ${esc(w)}</div>`).join("")}
+    ${r.log?.length ? `<details><summary>AP log</summary><pre class="mono">${esc(r.log.join("\n"))}</pre></details>` : ""}`;
+  el.querySelector('[data-lag="test"]').disabled = !!b || JOB_RUNNING || !!r.wireless_uplink?.length;
+  el.querySelector('[data-lag="test"]').title = r.wireless_uplink?.length ? "Disabled: this AP has a wireless mesh uplink" : "";
+  el.querySelector('[data-lag="persist"]').disabled = !(b && r.confirmed && !r.persistent) || JOB_RUNNING;
+  el.querySelector('[data-lag="remove"]').disabled = !(b || r.persistent) || JOB_RUNNING;
+}
+
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-lag]"); if (!b) return;
+  const el = b.closest("section[data-host]"), h = el.dataset.host, act = b.dataset.lag, out = el.querySelector(".lagres");
+  const name = apName(h) || h;
+  if (act === "status") return loadLag(h);
+  if (act === "save") {
+    const cfg = { mode: el.querySelector(".l-mode").value, hash: el.querySelector(".l-hash").value, lacp: el.querySelector(".l-lacp").value,
+                  miimon: Number(el.querySelector(".l-mii").value) || 100, fcoff: el.querySelector(".l-fc").checked };
+    const r = await api("PUT", `/api/lag/${h}/config`, cfg);
+    out.innerHTML = r.ok ? `<div class="okc">Settings saved for ${esc(name)} (used by the next Test).${r.warning ? " " + esc(r.warning) : ""}</div>` : `<div class="err">${esc(r.error)}</div>`;
+    return;
+  }
+  const msg = {
+    test: `TEST link aggregation on ${name}?\n\nBoth switch ports must be in one LACP group and both cables plugged in.\nThe AP is briefly unreachable. If the app can't reach it over the bond, it reboots itself after ${CFG.lag.confirm_secs} s and comes back without the bond.`,
+    persist: `Make the bond on ${name} PERMANENT?\n\nIt will be built at every boot. A firmware update removes it.`,
+    remove: `REMOVE the bond from ${name}?\n\nThe boot script is deleted and the AP restarts (about 2 minutes).` }[act];
+  if (!confirm(msg)) return;
+  await runJob(api("POST", `/api/lag/${h}/${act}`, {}), out, () => CFG.hosts.forEach(loadLag));
+});
+
 const MAIN_KEY = w => [w.ssid, w.encryption?.method, w.encryption?.key].join("|");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 $("#m-same").onchange = e => { $("#m1-row").hidden = e.target.checked; };
@@ -514,10 +603,11 @@ let TAB = "ssids", CLIENTS = {}, AUTO = null;
 document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
   TAB = b.dataset.tab;
   document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("active", x === b));
-  $("#tab-ssids").hidden = TAB !== "ssids"; $("#tab-clients").hidden = TAB !== "clients";
+  $("#tab-ssids").hidden = TAB !== "ssids"; $("#tab-clients").hidden = TAB !== "clients"; $("#tab-lag").hidden = TAB !== "lag";
   if (TAB === "clients" && !Object.keys(CLIENTS).length) loadClients();
+  if (TAB === "lag" && !LAG_LOADED) { LAG_LOADED = true; renderLagCards(); }
 });
-$("#refresh").onclick = () => { if (TAB === "clients") return loadClients(); CFG.hosts.forEach(loadAP); loadExtra(); };
+$("#refresh").onclick = () => { if (TAB === "clients") return loadClients(); if (TAB === "lag") return CFG.hosts.forEach(loadLag); CFG.hosts.forEach(loadAP); loadExtra(); };
 
 const dur = s => s == null ? "" : s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m" : Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h";
 const bytes = b => b == null ? "" : b < 1e6 ? (b / 1e3).toFixed(0) + " kB" : b < 1e9 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e9).toFixed(2) + " GB";
@@ -577,7 +667,8 @@ $("#c-auto").onchange = e => { clearInterval(AUTO); if (e.target.checked) AUTO =
   CFG.hosts.forEach(loadAP);
   setTimeout(loadExtra, 1500);   // after the first summaries so a detected master is known
   const cur = await api("GET", "/api/jobs/current").catch(() => ({}));
-  if (cur.id && !cur.done) followJob(cur.id, cur.title.startsWith("main") ? $("#m-res") : $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
+  if (cur.id && !cur.done && !cur.title.startsWith("link aggregation"))
+    followJob(cur.id, cur.title.startsWith("main") ? $("#m-res") : $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
 })();
 </script>
 </body>

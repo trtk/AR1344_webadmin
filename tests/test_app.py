@@ -283,3 +283,138 @@ class TestIntegration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- link aggregation (simulated SSH)
+BOND_OK = """Ethernet Channel Bonding Driver: v3.7.1 (April 27, 2011)
+
+Bonding Mode: IEEE 802.3ad Dynamic link aggregation
+Transmit Hash Policy: layer3+4 (1)
+MII Status: up
+MII Polling Interval (ms): 100
+
+802.3ad info
+LACP rate: fast
+Active Aggregator Info:
+\tAggregator ID: 1
+\tNumber of ports: 2
+\tPartner Mac Address: 00:11:22:33:44:55
+
+Slave Interface: eth0
+MII Status: up
+Speed: 1000 Mbps
+Aggregator ID: 1
+
+Slave Interface: eth1
+MII Status: up
+Speed: 1000 Mbps
+Aggregator ID: 1
+"""
+
+
+class FakeAPShell:
+    """Plays the AP side of the SSH scripts used by lag.py."""
+    def __init__(self, wireless_uplink=False, reachable_after_bond=True):
+        self.bond = False
+        self.confirmed = False
+        self.persistent = False
+        self.wireless = wireless_uplink
+        self.reachable = reachable_after_bond
+        self.calls = []
+
+    def run_script(self, host, user, pw, script, **kw):
+        import lag
+        self.calls.append(script[:40])
+        if self.bond and not self.reachable:
+            return False, "SSH to host failed: timed out"
+        if "KAONBONDEOF" in script:
+            self.bond = True
+            return True, "started\n"
+        if script == lag.CONFIRM_CMD:
+            self.confirmed = True
+            return True, "confirmed\n"
+        if script == lag.PERSIST_CMD:
+            self.persistent = True
+            return True, "persisted\n"
+        if script == lag.REMOVE_CMD:
+            self.persistent = False
+            self.bond = False          # (after the reboot)
+            return True, "removed\n"
+        if script == lag.STATUS_SCRIPT:
+            up = "wl0 ap=0 bssid=62:3A:EF:00:00:61" if self.wireless else "wl0 ap=1 bssid=00:00:00:00:00:00"
+            return True, (f"@@BOND\n{BOND_OK if self.bond else 'none'}\n@@BR\nbridge name\tid\tSTP\tinterfaces\nbr0\tx\tno\t"
+                          f"{'bond0' if self.bond else 'eth0.0'}\n@@ETH\neth0 up 1000\neth1 up 1000\n"
+                          f"@@PERSIST\n{'yes' if self.persistent else 'no'}\n@@CONFIRMED\n{'yes' if self.confirmed else 'no'}\n"
+                          f"@@UPLINK\n{up}\nwl1 ap=1 bssid=00:00:00:00:00:00\n@@FC\nok\n@@LOG\n")
+        return False, "unexpected script"
+
+
+class TestLinkAggregation(unittest.TestCase):
+    def setUp(self):
+        import lag
+        self.lag = lag
+        self._orig = (ssh_shell.run_script, server.time.sleep, lag.CONFIRM_SECS, server.APS)
+        server.time.sleep = lambda s: None
+        lag.CONFIRM_SECS = 44
+
+        class FakeWebAP:
+            def reboot(self): return {"ok": True}
+            def get_guest(self, r, s): return {"status": "disable"}
+        server.APS = {"ap1": FakeWebAP()}
+
+    def tearDown(self):
+        ssh_shell.run_script, server.time.sleep, self.lag.CONFIRM_SECS, server.APS = self._orig
+
+    def run_fn(self, fn):
+        job = server.Job("t")
+        return fn(job), "\n".join(l["msg"] for l in job.log)
+
+    def test_parse_status(self):
+        st = self.lag.parse_status(FakeAPShell().run_script("h", "", "", self.lag.STATUS_SCRIPT)[1].replace("none", BOND_OK))
+        self.assertEqual(st["bond"]["mode"], "IEEE 802.3ad Dynamic link aggregation")
+        self.assertEqual([s["name"] for s in st["bond"]["slaves"]], ["eth0", "eth1"])
+        self.assertEqual(st["bond"]["partner_mac"], "00:11:22:33:44:55")
+        self.assertEqual(st["warnings"], [])
+
+    def test_script_is_valid_shell(self):
+        for cfg in ({}, {"mode": "balance-xor", "hash": "layer2+3"}, {"mode": "active-backup", "fcoff": False}):
+            r = subprocess.run(["sh", "-n"], input=self.lag.bond_script(cfg), text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        with self.assertRaises(ValueError):
+            self.lag.clean_cfg({"mode": "802.3ad; reboot"})
+
+    def test_full_cycle(self):
+        fake = FakeAPShell()
+        ssh_shell.run_script = fake.run_script
+        ok, log = self.run_fn(server.lag_test_job("ap1", self.lag.clean_cfg({})))
+        self.assertTrue(ok, log)
+        self.assertTrue(fake.confirmed)
+        self.assertIn("CONFIRMED", log)
+        ok, log = self.run_fn(server.lag_persist_job("ap1"))
+        self.assertTrue(ok and fake.persistent, log)
+        ok, log = self.run_fn(server.lag_remove_job("ap1"))
+        self.assertTrue(ok, log)
+        self.assertFalse(fake.persistent or fake.bond)
+
+    def test_refuses_wireless_uplink(self):
+        fake = FakeAPShell(wireless_uplink=True)
+        ssh_shell.run_script = fake.run_script
+        ok, log = self.run_fn(server.lag_test_job("ap1", self.lag.clean_cfg({})))
+        self.assertFalse(ok)
+        self.assertIn("WIRELESS", log)
+        self.assertFalse(fake.bond)
+
+    def test_unreachable_rolls_back(self):
+        fake = FakeAPShell(reachable_after_bond=False)
+        ssh_shell.run_script = fake.run_script
+        ok, log = self.run_fn(server.lag_test_job("ap1", self.lag.clean_cfg({})))
+        self.assertFalse(ok)
+        self.assertFalse(fake.confirmed)
+        self.assertIn("rolls back", log)
+
+    def test_persist_needs_confirmed_test(self):
+        fake = FakeAPShell()
+        ssh_shell.run_script = fake.run_script
+        ok, log = self.run_fn(server.lag_persist_job("ap1"))
+        self.assertFalse(ok)
+        self.assertFalse(fake.persistent)

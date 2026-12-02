@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kaon import BANDS, GUEST_SLOTS, MAIN_METHODS, METHODS, APError, KaonAP, iface_name  # noqa: E402
 import ssh_shell  # noqa: E402
+import lag  # noqa: E402
 
 HOSTS = [h.strip() for h in os.environ.get("AP_HOSTS", "").split(",") if h.strip()]
 AP_USER = os.environ.get("AP_USER", "admin")
@@ -46,7 +47,7 @@ UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
-VERSION = "10"
+VERSION = "11"
 COOKIE = "km_session"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -54,7 +55,7 @@ APS = {h: KaonAP(h, AP_USER, AP_PASSWORD) for h in HOSTS}
 ROLES = {}   # host -> "master" | "slave" | None, from the last summary
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
-SETTINGS = {"master": "", "enforce": False, "interval_min": 10}
+SETTINGS = {"master": "", "enforce": False, "interval_min": 10, "lag": {}}
 ENFORCE_STATE = {"last_run": None, "last_result": None, "next_run": None}
 GROUPING_WAIT = int(os.environ.get("GROUPING_WAIT", "300"))   # s to keep retrying while the mesh is grouping
 SYNC_WAIT = int(os.environ.get("SYNC_WAIT", "300"))           # s to wait for the slaves to follow the master
@@ -546,6 +547,132 @@ def main_job(changes):
     return fn
 
 
+# ------------------------------------------------------------------ link aggregation (per AP, over SSH)
+def lag_cfg(host):
+    return lag.clean_cfg(SETTINGS.get("lag", {}).get(host))
+
+
+def lag_status(host):
+    ok, out = ssh_shell.run_script(host, SSH_USER, SSH_PASSWORD, lag.STATUS_SCRIPT)
+    if not ok:
+        raise APError(out.splitlines()[0] if out else "SSH failed")
+    return lag.parse_status(out)
+
+
+def wait_web(job, host, secs=300):
+    """Wait until the AP answers its web API again (after a reboot)."""
+    end = time.time() + secs
+    time.sleep(40)
+    while time.time() < end:
+        try:
+            APS[host].get_guest(0, 1)
+            job.add(f"{host} is back online", "ok")
+            return True
+        except APError:
+            time.sleep(10)
+    job.add(f"{host} did not come back within {secs} s", "err")
+    return False
+
+
+def lag_test_job(host, cfg, force=False):
+    def fn(job):
+        job.add(f"checking {host} over SSH…")
+        try:
+            st = lag_status(host)
+        except APError as e:
+            job.add(f"SSH status failed: {e}", "err")
+            return False
+        if st["bond"]:
+            job.add("a bond is already active on this AP – remove it first (or reboot if it is only a test)", "err")
+            return False
+        if st["wireless_uplink"] and not force:
+            job.add("refused: this AP uses a WIRELESS mesh uplink – bonding its Ethernet ports to a switch can create a "
+                    "loop. Use it on the AP that is wired to the router.", "err")
+            return False
+        job.add(f"settings: {cfg['mode']}, hash {cfg['hash']}, LACP {cfg['lacp']}, miimon {cfg['miimon']} ms, "
+                f"flow cache {'off' if cfg['fcoff'] else 'on'}")
+        ok, out = ssh_shell.run_script(host, SSH_USER, SSH_PASSWORD, lag.upload_and_apply_cmd(cfg))
+        if not ok or "started" not in out:
+            job.add(f"could not start the bond script: {out[-300:]}", "err")
+            return False
+        job.add(f"bond is being built – the AP is unreachable for a moment. It reboots itself after "
+                f"{lag.CONFIRM_SECS} s unless the app reaches it again and confirms.")
+        time.sleep(20)
+        end = time.time() + lag.CONFIRM_SECS - 40
+        while time.time() < end:
+            try:
+                st = lag_status(host)
+            except APError:
+                job.add("not reachable yet – retrying")
+                time.sleep(10)
+                continue
+            if not st["bond"]:
+                job.add("reachable, but no bond0 yet – waiting")
+                time.sleep(10)
+                continue
+            ok, out = ssh_shell.run_script(host, SSH_USER, SSH_PASSWORD, lag.CONFIRM_CMD)
+            if not ok or "confirmed" not in out:
+                job.add("confirm failed – retrying")
+                time.sleep(5)
+                continue
+            b = st["bond"]
+            job.add(f"reachable over the bond – CONFIRMED (kept until reboot). Mode: {b['mode']}", "ok")
+            for sl in b["slaves"]:
+                job.add(f"  {sl['name']}: link {sl['mii']}, {sl['speed'] or '?'}, aggregator {sl['aggregator'] or '-'}",
+                        "ok" if (sl["mii"] or "").lower() == "up" else "err")
+            for w in st["warnings"]:
+                job.add("warning: " + w, "err")
+            job.add("if everything works, press 'Make permanent'; otherwise just restart the AP to undo it")
+            return True
+        job.add(f"the AP did not answer over the bond – it rolls back by rebooting at {lag.CONFIRM_SECS} s", "err")
+        wait_web(job, host)
+        return False
+    return fn
+
+
+def lag_persist_job(host):
+    def fn(job):
+        try:
+            st = lag_status(host)
+        except APError as e:
+            job.add(f"SSH status failed: {e}", "err")
+            return False
+        if not st["bond"] or not st["confirmed"]:
+            job.add("no confirmed test bond on this AP – run 'Test' first", "err")
+            return False
+        ok, out = ssh_shell.run_script(host, SSH_USER, SSH_PASSWORD, lag.PERSIST_CMD)
+        if ok and "persisted" in out:
+            job.add(f"installed {lag.RC_LINK} – the bond is now built at every boot", "ok")
+            job.add("a firmware update (or factory reset) removes it again")
+            return True
+        job.add(f"could not install the boot script: {out[-300:]}", "err")
+        return False
+    return fn
+
+
+def lag_remove_job(host):
+    def fn(job):
+        ok, out = ssh_shell.run_script(host, SSH_USER, SSH_PASSWORD, lag.REMOVE_CMD)
+        if not ok or "removed" not in out:
+            job.add(f"could not remove the boot script: {out[-300:]}", "err")
+            return False
+        job.add("boot script removed – restarting the AP to return to normal Ethernet", "ok")
+        try:
+            APS[host].reboot()
+        except APError:
+            pass
+        if not wait_web(job, host):
+            return False
+        try:
+            st = lag_status(host)
+            job.add("no bond any more" if not st["bond"] else "bond still active?!", "ok" if not st["bond"] else "err")
+            return not st["bond"]
+        except APError as e:
+            job.add(f"SSH status after reboot failed: {e}", "err")
+            return False
+    return fn
+
+
 def enforcer():
     while True:
         time.sleep(30)
@@ -701,6 +828,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and p == ["api", "config"]:
                 return self._send(200, {"hosts": HOSTS, "bands": BANDS, "methods": METHODS,
                                         "main_methods": MAIN_METHODS,
+                                        "lag": {"modes": lag.MODES, "hashes": lag.HASHES, "lacp_rates": lag.LACP_RATES,
+                                                "confirm_secs": lag.CONFIRM_SECS},
                                         "slots": [{"radio": r, "slot": s, "band": BANDS[r], "iface": iface_name(r, s)}
                                                   for r, s in GUEST_SLOTS],
                                         "ssh": SSH_ENABLED, "ssh_hosts": [h for h in HOSTS if ssh_ok(h)],
@@ -772,6 +901,30 @@ class Handler(BaseHTTPRequestHandler):
                     if errs:
                         return self._send(400, {"ok": False, "error": "; ".join(errs)})
                     return self._send(200, set_one(host, r, s, ch))
+            # /api/lag/<host>/(status|config|test|persist|remove)
+            if len(p) == 4 and p[:2] == ["api", "lag"]:
+                host, action = p[2], p[3]
+                if host not in APS:
+                    return self._send(404, {"error": "unknown AP"})
+                if not ssh_ok(host):
+                    return self._send(400, {"ok": False, "error": "SSH is not enabled for this AP (SSH_HOSTS)"})
+                if method == "GET" and action == "status":
+                    try:
+                        return self._send(200, {"ok": True, "config": lag_cfg(host), **lag_status(host)})
+                    except APError as e:
+                        return self._send(200, {"ok": False, "error": str(e), "config": lag_cfg(host)})
+                if method == "PUT" and action == "config":
+                    try:
+                        cfg = lag.clean_cfg(self._body())
+                    except (ValueError, TypeError) as e:
+                        return self._send(400, {"ok": False, "error": str(e)})
+                    SETTINGS.setdefault("lag", {})[host] = cfg
+                    return self._send(200, {"ok": True, "config": cfg, "warning": save_settings()})
+                jobs = {"test": lambda: lag_test_job(host, lag_cfg(host), bool(self._body().get("force"))),
+                        "persist": lambda: lag_persist_job(host), "remove": lambda: lag_remove_job(host)}
+                if method == "POST" and action in jobs:
+                    job = start_job(f"link aggregation {action} on {host}", jobs[action]())
+                    return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
             if method == "GET" and p == ["api", "settings"]:
                 return self._send(200, {**SETTINGS, "master_effective": master(), "master_fixed": bool(MASTER_HOST),
                                         "enforce_state": ENFORCE_STATE})

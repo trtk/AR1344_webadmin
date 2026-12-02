@@ -19,6 +19,13 @@ A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh a
   - **Disable** switches that line's SSID off, again on the master only; the name and password are kept for re-enabling.
   - Each slot shows whether it's identical on all APs or which AP differs.
   - **Check & re-sync via master** and the optional periodic check compare all APs. If one differs, they re-send the master's settings, so the mesh updates it again.
+- **Link aggregation, per AP** (SSH): bonds `eth0` + `eth1` into `bond0` and puts it in the LAN bridge.
+  - Settings per AP: mode (`802.3ad` / `balance-xor` / `balance-rr` / `active-backup`), hash policy, LACP rate, link check interval, and whether to turn off the flow cache.
+  - **Test (auto-rollback)**: builds the bond until the next reboot. The AP **reboots itself after 3 minutes unless the app reaches it over the bond and confirms**.
+  - **Make permanent**: only after a confirmed test. Installs `/etc/rc3.d/S99kaon_bond` on the AP; a firmware update removes it.
+  - **Remove bond**: deletes the boot script and restarts the AP.
+  - The status shows the bond mode, each link (state, speed, aggregator), the switch partner, and the AP's log. There are warnings for one link down, no LACP partner, or links in different aggregators.
+  - It's refused on APs with a **wireless** mesh uplink, because bonding there can cause a loop. Use it on the wired AP, normally the master.
 - **Clients**
   - Every connected device on all APs, with signal, Tx/Rx rate, channel width, connected and idle time, and traffic.
   - The data comes from `wlctl` over SSH where available, otherwise from the AP's web API.
@@ -72,6 +79,19 @@ The master choice and auto-sync settings are stored in `settings.json` in the `k
 - **Clients:** `GET /api/wlans/<radio>/clients`, plus `wlctl assoclist` / `sta_info` over SSH.
 - **Restart:** `POST /api/operation/reboot`.
 - **SSH:** SSH on these units lands in the Broadcom CMS CLI. The app opens an interactive session, sends `SSH_SHELL_ESCAPE`, then runs only read-only commands between markers.
+
+## Link aggregation – how it works
+The firmware has `bonding.ko`, but its own LAG code only supports the WAN side. So the app builds the bond the Linux way:
+1. Remove the CMS VLAN interfaces `eth0.0` / `eth1.1` from `br0` and delete them.
+2. Enslave `eth0` + `eth1` to `bond0`, and add `bond0` to `br0`.
+
+The script the app installs is generated in `app/lag.py`.
+
+Before **Test**:
+- Create an LACP (802.3ad, active) group with both switch ports, untagged in the LAN VLAN.
+- Plug in both cables.
+
+If anything goes wrong, the AP restarts itself and comes back without the bond. A plain restart also undoes an unconfirmed or non-permanent bond.
 
 ## Notes and limits
 - **Main SSID:** changing it on the master makes all clients reconnect. The slaves must follow through the mesh. If one stays offline, restart it or re-pair it with WPS.

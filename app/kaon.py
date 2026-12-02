@@ -44,6 +44,19 @@ class APError(Exception):
     pass
 
 
+GROUPING_RX = ("mesh grouping", "wps leds")
+
+
+def ap_refusal(status, resp):
+    """The stock API answers HTTP 201 + {"text": "..."} when it refuses a change (the stock UI alerts the text).
+    Returns (refused: bool, busy_grouping: bool, text)."""
+    text = resp.get("text") if isinstance(resp, dict) else None
+    if status == 201 or text:
+        t = str(text or resp)
+        return True, any(k in t.lower() for k in GROUPING_RX), t.replace("\r", " ").strip()
+    return False, False, ""
+
+
 class KaonAP:
     def __init__(self, host, user, password):
         self.host = host
@@ -149,10 +162,14 @@ class KaonAP:
         new["id"], new["ssid_id"] = radio, slot
         body = {"wlan": new}
         attempts = []
+        refused, busy, text = False, False, ""
         for method in ("PUT", "POST"):
             st, resp = self.request(method, f"api/wlans/{radio}/guests/{slot}", body)
             attempts.append({"method": method, "status": st, "response": resp if isinstance(resp, dict) else str(resp)[:300]})
-            if 200 <= st < 300:
+            refused, busy, text = ap_refusal(st, resp)
+            if refused:
+                return {"ok": False, "busy": busy, "error": text, "attempts": attempts}
+            if 200 <= st < 300 or st not in (404, 405):
                 break
         after = None
         try:
@@ -162,7 +179,7 @@ class KaonAP:
         ok = isinstance(after, dict) and all(
             after.get(k) == new.get(k) for k in ("status", "ssid")
         ) and (after.get("encryption") or {}).get("method") == enc.get("method")
-        return {"ok": ok, "attempts": attempts, "after": after}
+        return {"ok": ok, "busy": False, "attempts": attempts, "after": after}
 
     # ---------------------------------------------------------------- main SSID (wl0.1 / wl1.1)
     def get_wireless(self):
@@ -220,7 +237,9 @@ class KaonAP:
                   "wmf": _flag(w.get("wmf", root[k].get("radio", {}).get("wmf")))}
             body[k] = {"radio": self._radio_form(r, root[k].get("radio") or {}), "wlans": [pr]}
         st, resp = self.request("PUT", "api/wireless", {"in-body": body})
-        return {"status": st, "response": resp if isinstance(resp, dict) else str(resp)[:300],
+        refused, busy, text = ap_refusal(st, resp)
+        return {"status": st, "refused": refused, "busy": busy, "error": text or None,
+                "response": resp if isinstance(resp, dict) else str(resp)[:300],
                 "sent": {k: {kk: ("***" if kk == "enc-key" else vv) for kk, vv in body[k]["wlans"][0].items()}
                          for k in ("5g", "2g")}}
 

@@ -5,19 +5,19 @@ A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh a
 ![SSIDs tab](docs/screenshot-ssids.png)
 
 ## Features
-- **Mesh-aware**
+- **Mesh-aware, master-only writes**
   - Each AP's name comes from `friendly` in `api/mesh`.
   - Master or slave comes from `mode` in `api/mesh`. You can override it in the page or with `MASTER_HOST`.
-  - Changes for the whole mesh are written to the master.
+  - Changes are written **to the master only**. The Kaon mesh then updates the slaves itself, which the firmware calls "mesh grouping".
+  - While grouping runs, every AP refuses changes (HTTP 201 "mesh grouping"). The app waits and retries, does one change at a time, and shows a live log.
 - **Main Wi-Fi (base SSID)**
   - Change the name, password and security per band, or the same on both.
-  - It's written to the master only, because the main SSID is also the mesh backhaul.
-  - After the change, the app checks every AP and shows when each one picks up the new settings.
+  - It's written to the master; the app then follows each slave until it picks up the new settings.
 - **Extra SSIDs, identical on every AP**
   - The 2 free slots per band (`wlX.2`, `wlX.3`) are managed as mesh-wide networks.
-  - Saving writes the master, then exactly the same values to every other AP.
+  - Saving writes the master; the app then waits until every slave has the same values.
   - Each slot shows whether it's identical on all APs or which AP differs.
-  - **Make all APs match master** fixes differences once. **Auto-sync** fixes drift every N minutes.
+  - **Check & re-sync via master** and the optional periodic check compare all APs. If one differs, they re-send the master's settings, so the mesh updates it again.
 - **Clients**
   - Every connected device on all APs, with signal, Tx/Rx rate, channel width, connected and idle time, and traffic.
   - The data comes from `wlctl` over SSH where available, otherwise from the AP's web API.
@@ -52,6 +52,9 @@ Open `http://<docker-host>:8080` and sign in with `UI_USER` / `UI_PASSWORD`. The
 | `SSH_SHELL_ESCAPE` | `echo ; exec /bin/sh -i` | Command that leaves the Broadcom CLI for a real shell |
 | `SESSION_HOURS` | `12` | Login lifetime ("keep me signed in" = 30 days) |
 | `COOKIE_SECURE` | `0` | Set to `1` behind an HTTPS reverse proxy |
+| `GROUPING_WAIT` | `300` | Seconds to keep retrying while the mesh is grouping |
+| `SYNC_WAIT` | `300` | Seconds to wait for the slaves to follow the master |
+| `POLL_SECONDS` | `15` | Retry / check interval during mesh changes |
 | `PORT` | `8080` | Listen port. Change the `ports:` mapping in `docker-compose.yml` too |
 
 The master choice and auto-sync settings are stored in `settings.json` in the `kaon-data` Docker volume.
@@ -61,6 +64,7 @@ The master choice and auto-sync settings are stored in `settings.json` in the `k
   1. `GET /api/auth/token` returns a challenge.
   2. `POST /api/auth/token` with `md5(user_pass_challenge)` returns a token, sent as `X-Auth-Token`, plus session cookies.
 - **Extra SSIDs:** `GET`/`PUT /api/wlans/<radio>/guests/<slot>`. Radio 0 is 5 GHz, radio 1 is 2.4 GHz; slot 1 is `wlX.2`, slot 2 is `wlX.3`.
+- **Refusals:** a refused change comes back as **HTTP 201** with `{"text": "..."}`, the same way the stock UI shows its alerts. "System setting is not applied during the mesh grouping" means a previous change is still spreading; the app waits and retries.
 - **Main SSID:** `GET`/`PUT /api/wireless`, the same request body the stock page sends. Radio settings are passed through unchanged.
 - **Names and roles:** `GET /api/mesh` (`friendly`, `mode`).
 - **Clients:** `GET /api/wlans/<radio>/clients`, plus `wlctl assoclist` / `sta_info` over SSH.

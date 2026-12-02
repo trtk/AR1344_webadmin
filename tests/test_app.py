@@ -85,6 +85,15 @@ class TestParsing(unittest.TestCase):
         self.assertTrue(server.validate({"method": "WEP"}))
         self.assertTrue(server.validate({"method": "WPA2"}, server.MAIN_METHODS))
 
+    def test_ap_refusal(self):
+        from kaon import ap_refusal
+        msg = {"text": "System setting is not applied during the mesh grouping.\rWhen the WPS LEDs of all slaves are solid, please try again."}
+        refused, busy, text = ap_refusal(201, msg)
+        self.assertTrue(refused and busy)
+        self.assertNotIn("\r", text)
+        self.assertEqual(ap_refusal(201, {"text": "Invalid key"})[:2], (True, False))
+        self.assertEqual(ap_refusal(200, {"result": "ok"})[:2], (False, False))
+
     def test_same_wlan(self):
         a = {"status": "enable", "ssid": "x", "isolate": "disable", "hidden": "disable",
              "encryption": {"method": "WPA2", "key": "k1234567"}}
@@ -128,14 +137,16 @@ class TestIntegration(unittest.TestCase):
         cls.ap_ports = [free_port() for _ in range(3)]
         cls.procs = []
         for i, port in enumerate(cls.ap_ports):
-            env = dict(os.environ, MOCK_MASTER="1" if i == 0 else "0", MOCK_SHARED=shared, MOCK_SYNC="0")
+            env = dict(os.environ, MOCK_MASTER="1" if i == 0 else "0", MOCK_SHARED=shared, MOCK_SYNC="1",
+                       MOCK_SYNC_DELAY="1", MOCK_GROUP_SECS="2")
             cls.procs.append(subprocess.Popen([sys.executable, os.path.join(TESTS, "mock_ap.py"), str(port)], env=env))
         for port in cls.ap_ports:
             wait_port(port)
         cls.hosts = [f"127.0.0.1:{p}" for p in cls.ap_ports]
         cls.port = free_port()
         env = dict(os.environ, AP_HOSTS=",".join(cls.hosts), AP_PASSWORD="secret", UI_USER="admin",
-                   UI_PASSWORD="ui-pass", PORT=str(cls.port), DATA_DIR=cls.tmp, SSH_ENABLED="0")
+                   UI_PASSWORD="ui-pass", PORT=str(cls.port), DATA_DIR=cls.tmp, SSH_ENABLED="0",
+                   POLL_SECONDS="0.5", GROUPING_WAIT="20", SYNC_WAIT="20", MAIN_SETTLE="0.5")
         cls.procs.append(subprocess.Popen([sys.executable, os.path.join(APP, "server.py")], env=env,
                                           stderr=subprocess.DEVNULL))
         wait_port(cls.port)
@@ -164,6 +175,17 @@ class TestIntegration(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
 
+    def run_job(self, o, method, path, body):
+        st, r = self.call(o, method, path, body)
+        self.assertEqual(st, 200, r)
+        end = time.time() + 60
+        while time.time() < end:
+            st, j = self.call(o, "GET", f"/api/jobs/{r['job']}")
+            if j["done"]:
+                return j
+            time.sleep(0.3)
+        self.fail("job did not finish")
+
     def test_01_login_required(self):
         o = self.opener(login=False)
         self.assertEqual(self.call(o, "GET", "/api/config")[0], 401)
@@ -180,36 +202,44 @@ class TestIntegration(unittest.TestCase):
         st, s = self.call(o, "GET", f"/api/ap/{self.hosts[1]}/summary")
         self.assertEqual(s["role"], "slave")
 
-    def test_03_extra_ssid_written_everywhere(self):
+    def test_03_extra_ssid_via_master_with_grouping(self):
         o = self.opener()
         for h in self.hosts:                      # make sure roles are known
             self.call(o, "GET", f"/api/ap/{h}/summary")
-        st, r = self.call(o, "PUT", "/api/extra/2", {"ssid": "HomeIoT", "key": "iotpass123", "method": "WPA2",
-                                                      "isolate": "disable", "hidden": "disable",
-                                                      "bands": {"0": True, "1": True}})
-        self.assertEqual(st, 200)
-        self.assertTrue(r["ok"], r)
+        j = self.run_job(o, "PUT", "/api/extra/2", {"ssid": "HomeIoT", "key": "iotpass123", "method": "WPA2",
+                                                     "isolate": "disable", "hidden": "disable",
+                                                     "bands": {"0": True, "1": True}})
+        text = "\n".join(l["msg"] for l in j["log"])
+        self.assertTrue(j["ok"], text)
+        self.assertIn("mesh is still grouping", text)          # 2.4 GHz write had to wait for the 5 GHz grouping
+        self.assertIn(f"{self.hosts[1]} updated", text)
         st, x = self.call(o, "GET", "/api/extra")
         for slot in x["slots"]:
             if slot["slot"] == 2:
                 self.assertEqual(set(slot["hosts"].values()), {"same"})
                 self.assertEqual(slot["master"]["ssid"], "HomeIoT")
 
-    def test_04_sync_fixes_drift(self):
+    def test_04_only_one_change_at_a_time_and_resync(self):
         o = self.opener()
-        self.call(o, "PUT", f"/api/ap/{self.hosts[2]}/guest/1/2", {"ssid": "Drifted"})
+        time.sleep(2.5)                            # let the previous grouping end
         st, r = self.call(o, "POST", "/api/extra/sync", {})
-        self.assertTrue(r["ok"], r)
-        self.assertIn(f"{self.hosts[2]} wl1.3", r["fixed"])
+        self.assertEqual(st, 200)
+        st2, r2 = self.call(o, "POST", "/api/extra/sync", {})
+        self.assertEqual(st2, 409)                 # second change refused while the first runs
+        while True:
+            st, j = self.call(o, "GET", f"/api/jobs/{r['job']}")
+            if j["done"]:
+                break
+            time.sleep(0.3)
+        self.assertTrue(j["ok"], j["log"])
 
-    def test_05_main_ssid_only_on_master(self):
+    def test_05_main_ssid_via_master(self):
         o = self.opener()
-        st, r = self.call(o, "PUT", f"/api/ap/{self.hosts[1]}/main", {"0": {"ssid": "X", "method": "WPA2 Mixed"}})
-        self.assertEqual(st, 409)
-        st, r = self.call(o, "PUT", f"/api/ap/{self.hosts[0]}/main", {"0": {"ssid": "NewMain", "method": "WPA2 Mixed"}})
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(r["sent"]["5g"]["ssid"], "NewMain")
-        self.assertEqual(r["sent"]["5g"]["enc-key"], "***")
+        time.sleep(2.5)
+        j = self.run_job(o, "PUT", "/api/main", {"0": {"ssid": "NewMain", "method": "WPA2 Mixed"}})
+        self.assertTrue(j["ok"], j["log"])
+        st, m = self.call(o, "GET", f"/api/ap/{self.hosts[2]}/main")
+        self.assertEqual(m["main"]["0"]["ssid"], "NewMain")
 
     def test_06_unreachable_ap(self):
         ap = KaonAP(f"127.0.0.1:{free_port()}", "admin", "secret")

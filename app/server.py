@@ -10,6 +10,7 @@ Environment:
   SSH_SHELL_ESCAPE  command that leaves the CMS CLI (default: echo ; exec /bin/sh -i)
   MASTER_HOST   optional: the mesh master (otherwise chosen in the UI or detected from api/mesh)
   DATA_DIR      where settings.json is kept (default /data)
+  GROUPING_WAIT / SYNC_WAIT / POLL_SECONDS  timing of mesh changes (default 300 / 300 / 15 s)
   UI_USER / UI_PASSWORD     login for this web app (strongly recommended; empty = no login)
   SESSION_HOURS             how long a login lasts (default 12; "remember me" = 30 days)
   COOKIE_SECURE             1 if the app is served over HTTPS (reverse proxy)
@@ -45,7 +46,7 @@ UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
-VERSION = "7"
+VERSION = "8"
 COOKIE = "km_session"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -55,6 +56,10 @@ DATA_DIR = os.environ.get("DATA_DIR", "/data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 SETTINGS = {"master": "", "enforce": False, "interval_min": 10}
 ENFORCE_STATE = {"last_run": None, "last_result": None, "next_run": None}
+GROUPING_WAIT = int(os.environ.get("GROUPING_WAIT", "300"))   # s to keep retrying while the mesh is grouping
+SYNC_WAIT = int(os.environ.get("SYNC_WAIT", "300"))           # s to wait for the slaves to follow the master
+POLL = float(os.environ.get("POLL_SECONDS", "15"))
+MAIN_SETTLE = float(os.environ.get("MAIN_SETTLE", "25"))      # s the master needs to restart Wi-Fi after a main change
 POOL = ThreadPoolExecutor(max_workers=8)
 
 
@@ -333,48 +338,183 @@ def extra_state():
             "errors": {h: [v["_error"] for v in d.values() if "_error" in v][:1] for h, d in data.items()}}
 
 
-def write_everywhere(r, sl, changes):
-    """Master first, then every other AP in parallel, with exactly the same values."""
-    m = master()
-    order = ([m] if m else []) + [h for h in HOSTS if h != m]
-    results = [set_one(order[0], r, sl, changes)] if order else []
-    results += list(POOL.map(lambda h: set_one(h, r, sl, changes), order[1:]))
-    return results
+# ------------------------------------------------------------------ jobs (one mesh change at a time)
+JOBS = {}
+JOB_LOCK = threading.Lock()
+CURRENT_JOB = {"id": None}
 
 
-def sync_from_master():
-    """Copy every extra slot from the master to every AP where it differs."""
+class Job:
+    def __init__(self, title):
+        self.id = secrets.token_hex(6)
+        self.title = title
+        self.log = []
+        self.done = False
+        self.ok = None
+        self.started = time.time()
+
+    def add(self, msg, level="info"):
+        self.log.append({"t": round(time.time() - self.started), "msg": msg, "level": level})
+        print(f"[job {self.id}] {msg}", file=sys.stderr)
+
+    def view(self):
+        return {"id": self.id, "title": self.title, "log": self.log, "done": self.done, "ok": self.ok,
+                "elapsed": round(time.time() - self.started)}
+
+
+def start_job(title, fn):
+    """Run fn(job) -> bool in a thread. Refuses if another job is running (returns None)."""
+    with JOB_LOCK:
+        cur = JOBS.get(CURRENT_JOB["id"])
+        if cur and not cur.done:
+            return None
+        job = Job(title)
+        JOBS[job.id] = job
+        CURRENT_JOB["id"] = job.id
+        for old in sorted(JOBS.values(), key=lambda j: j.started)[:-20]:
+            JOBS.pop(old.id, None)
+
+    def run():
+        try:
+            job.ok = bool(fn(job))
+        except Exception as e:  # pragma: no cover
+            job.add(f"internal error: {e}", "err")
+            job.ok = False
+        job.done = True
+        job.add("finished – " + ("OK" if job.ok else "with problems"), "ok" if job.ok else "err")
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+
+def master_write(job, label, write):
+    """Call write() on the master; while the mesh is grouping (HTTP 201 'mesh grouping'), wait and retry."""
+    end = time.time() + GROUPING_WAIT
+    while True:
+        try:
+            res = write()
+        except APError as e:
+            job.add(f"{label}: {e}", "err")
+            return None
+        if res.get("ok"):
+            job.add(f"{label}: accepted by the master", "ok")
+            return res
+        if res.get("busy") and time.time() < end:
+            job.add(f"{label}: mesh is still grouping (previous change spreading) – retrying in {int(POLL)} s")
+            time.sleep(POLL)
+            continue
+        job.add(f"{label}: refused – {res.get('error') or res}", "err")
+        return None
+
+
+def wait_slaves(job, m, expect, read, label):
+    """Poll every slave until read(host) matches expect(host_value) for all, or SYNC_WAIT passes."""
+    slaves = [h for h in HOSTS if h != m]
+    pending = set(slaves)
+    end = time.time() + SYNC_WAIT
+    job.add(f"{label}: waiting for the mesh to update {len(slaves)} slave(s)…")
+    while pending and time.time() < end:
+        time.sleep(POLL)
+        for h in sorted(pending):
+            try:
+                if expect(read(h)):
+                    pending.discard(h)
+                    job.add(f"{label}: {h} updated", "ok")
+            except APError:
+                pass        # a slave may be briefly unreachable while its Wi-Fi restarts
+    for h in sorted(pending):
+        job.add(f"{label}: {h} did NOT follow within {SYNC_WAIT} s", "err")
+    return not pending
+
+
+def extra_job(sl, base, bands):
+    def fn(job):
+        m = master()
+        if not m:
+            job.add("no mesh master known – choose it at the top of the page", "err")
+            return False
+        job.add(f"master is {m}; only the master is written, the mesh updates the slaves")
+        targets = {}
+        for r in (0, 1):
+            ch = dict(base, status="enable" if bands.get(str(r)) else "disable")
+            res = master_write(job, f"{BANDS[r]} {iface_name(r, sl)}", lambda r=r, ch=ch: APS[m].set_guest(r, sl, ch))
+            if not res:
+                return False
+            targets[r] = res["after"]
+        ok = True
+        for r, want in targets.items():
+            ok &= wait_slaves(job, m, lambda w, want=want: same_wlan(w, want),
+                              lambda h, r=r: APS[h].get_guest(r, sl), f"{BANDS[r]} {iface_name(r, sl)}")
+        return ok
+    return fn
+
+
+def resync_job(job):
+    """Compare every slave with the master; for differing slots, re-send the master's values to the master."""
     m = master()
     if not m:
-        return {"ok": False, "error": "no master known – choose it in the page"}
+        job.add("no mesh master known", "err")
+        return False
     try:
         ref = {(r, sl): APS[m].get_guest(r, sl) for r, sl in GUEST_SLOTS}
     except APError as e:
-        return {"ok": False, "error": f"master unreadable: {e}"}
-    fixed, errors, checked = [], [], 0
-
-    def fix_host(h):
-        out = []
-        for (r, sl), w in ref.items():
+        job.add(f"master unreadable: {e}", "err")
+        return False
+    differing = set()
+    for h in HOSTS:
+        if h == m:
+            continue
+        for key, w in ref.items():
             try:
-                cur = APS[h].get_guest(r, sl)
+                if not same_wlan(APS[h].get_guest(*key), w):
+                    differing.add(key)
+                    job.add(f"{h} {iface_name(*key)} differs from the master")
             except APError as e:
-                return [("error", h, r, sl, str(e))]
-            if not same_wlan(cur, w):
-                res = set_one(h, r, sl, wlan_to_changes(w))
-                out.append(("fixed" if res.get("ok") else "error", h, r, sl, res.get("error") or ""))
-            else:
-                out.append(("same", h, r, sl, ""))
-        return out
-    for lst in POOL.map(fix_host, [h for h in HOSTS if h != m]):
-        for kind, h, r, sl, msg in lst:
-            checked += 1
-            if kind == "fixed":
-                fixed.append(f"{h} {iface_name(r, sl)}")
-            elif kind == "error":
-                errors.append(f"{h} {iface_name(r, sl)}: {msg}")
-    return {"ok": not errors, "master": m, "fixed": fixed, "errors": errors, "checked": checked,
-            "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+                job.add(f"{h}: unreachable ({e})", "err")
+                break
+    if not differing:
+        job.add("all slaves are identical to the master", "ok")
+        return True
+    ok = True
+    for r, sl in sorted(differing):
+        res = master_write(job, f"re-send {iface_name(r, sl)}", lambda r=r, sl=sl: APS[m].set_guest(r, sl, wlan_to_changes(ref[(r, sl)])))
+        if not res:
+            ok = False
+            continue
+        ok &= wait_slaves(job, m, lambda w, want=res["after"]: same_wlan(w, want),
+                          lambda h, r=r, sl=sl: APS[h].get_guest(r, sl), iface_name(r, sl))
+    return ok
+
+
+def main_job(changes):
+    def fn(job):
+        m = master()
+        if not m:
+            job.add("no mesh master known", "err")
+            return False
+
+        def write():
+            res = APS[m].set_main(changes)
+            return {"ok": 200 <= res["status"] < 300 and not res["refused"], "busy": res["busy"],
+                    "error": res["error"] or f"HTTP {res['status']}"}
+        if not master_write(job, "main Wi-Fi", write):
+            return False
+        job.add(f"the master restarts its Wi-Fi – waiting {int(MAIN_SETTLE)} s")
+        time.sleep(MAIN_SETTLE)
+        want = {}
+        try:
+            cur = APS[m].main_view(APS[m].get_wireless())
+            want = {r: (cur[r]["ssid"], cur[r]["encryption"]["method"], cur[r]["encryption"]["key"]) for r in (0, 1)}
+        except APError as e:
+            job.add(f"master not readable yet ({e}) – comparing with the requested values")
+        for r, ch in changes.items():
+            if r not in want or ch.get("ssid") and want[r][0] != ch["ssid"]:
+                job.add(f"{BANDS[r]}: master reports {want.get(r, ('?',))[0]!r}, expected {ch.get('ssid')!r}", "err")
+
+        def read(h):
+            v = APS[h].main_view(APS[h].get_wireless())
+            return {r: (v[r]["ssid"], v[r]["encryption"]["method"], v[r]["encryption"]["key"]) for r in (0, 1)}
+        return wait_slaves(job, m, lambda v: all(v[r] == want[r] for r in want), read, "main Wi-Fi") if want else False
+    return fn
 
 
 def enforcer():
@@ -388,13 +528,13 @@ def enforcer():
         if ENFORCE_STATE["next_run"] is None:
             ENFORCE_STATE["next_run"] = now + 60
         if now >= ENFORCE_STATE["next_run"]:
-            try:
-                res = sync_from_master()
-            except Exception as e:  # never let the thread die
-                res = {"ok": False, "error": str(e)}
-            ENFORCE_STATE.update(last_run=time.strftime("%Y-%m-%d %H:%M:%S"), last_result=res, next_run=now + interval)
-            if res.get("fixed") or res.get("errors") or res.get("error"):
-                print(f"auto-sync: {json.dumps(res)}", file=sys.stderr)
+            job = start_job("auto-sync check", resync_job)
+            ENFORCE_STATE["next_run"] = now + (interval if job else 60)   # busy with another change: try again soon
+            if job:
+                while not job.done:
+                    time.sleep(2)
+                ENFORCE_STATE.update(last_run=time.strftime("%Y-%m-%d %H:%M:%S"),
+                                     last_result={"ok": job.ok, "summary": job.log[-2]["msg"] if len(job.log) > 1 else ""})
 
 
 def set_one(host, r, s, changes):
@@ -620,45 +760,40 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and p == ["api", "extra"]:
                 return self._send(200, extra_state())
             if method == "POST" and p == ["api", "extra", "sync"]:
-                return self._send(200, sync_from_master())
+                job = start_job("make all APs match master", resync_job)
+                return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
+            if method == "GET" and len(p) == 3 and p[:2] == ["api", "jobs"]:
+                job = JOBS.get(CURRENT_JOB["id"]) if p[2] == "current" else JOBS.get(p[2])
+                return self._send(200, job.view()) if job else self._send(404, {"error": "no such job"})
             # /api/extra/<slot>   body: ssid, key, method, isolate, hidden, bands: {"0": bool, "1": bool}
             if method == "PUT" and len(p) == 3 and p[:2] == ["api", "extra"]:
                 sl = int(p[2])
                 if sl not in (1, 2):
                     return self._send(400, {"error": "bad slot"})
                 b = self._body()
-                bands = b.get("bands") or {}
                 base = clean_changes(b)
                 base.pop("status", None)
+                if not base.get("key"):
+                    base.pop("key", None)        # keep the master's current password
                 errs = validate(base)
                 if errs:
                     return self._send(400, {"ok": False, "error": "; ".join(errs)})
-                m = master()
-                out = []
-                for r in (0, 1):
-                    ch = dict(base, status="enable" if bands.get(str(r)) else "disable")
-                    if not ch.get("key"):            # keep ONE key everywhere: take the master's current one
-                        try:
-                            ch["key"] = (APS[m].get_guest(r, sl).get("encryption") or {}).get("key") if m else None
-                        except APError:
-                            ch["key"] = None
-                        if not ch.get("key"):
-                            ch.pop("key")
-                    out.append({"radio": r, "band": BANDS[r], "iface": iface_name(r, sl), "results": write_everywhere(r, sl, ch)})
-                return self._send(200, {"ok": all(x.get("ok") for o in out for x in o["results"]), "master": m, "bands": out})
-            # /api/all/guest/<r>/<s>   body: changes (+ optional "hosts": [...])
-            if method == "PUT" and len(p) == 5 and p[1] == "all" and p[2] == "guest":
-                r, s = int(p[3]), int(p[4])
-                if (r, s) not in GUEST_SLOTS:
-                    return self._send(400, {"error": "bad slot"})
+                job = start_job(f"extra SSID slot {sl}", extra_job(sl, base, b.get("bands") or {}))
+                return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
+            # /api/main   body: {"0": {...}, "1": {...}}  -> written to the master only
+            if method == "PUT" and p == ["api", "main"]:
                 b = self._body()
-                hosts = [h for h in (b.get("hosts") or HOSTS) if h in APS]
-                ch = clean_changes(b)
-                errs = validate(ch)
-                if errs:
-                    return self._send(400, {"ok": False, "error": "; ".join(errs)})
-                results = list(POOL.map(lambda h: set_one(h, r, s, ch), hosts))
-                return self._send(200, {"results": results})
+                changes, errs = {}, []
+                for r in (0, 1):
+                    ch = b.get(str(r))
+                    if ch:
+                        ch = clean_changes(ch)
+                        errs += [f"{BANDS[r]}: {e}" for e in validate(ch, MAIN_METHODS)]
+                        changes[r] = ch
+                if errs or not changes:
+                    return self._send(400, {"ok": False, "error": "; ".join(errs) or "nothing to change"})
+                job = start_job("main Wi-Fi", main_job(changes))
+                return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
             return self._send(404, {"error": "not found"})
         except APError as e:
             return self._send(502, {"ok": False, "error": str(e)})

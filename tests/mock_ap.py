@@ -3,10 +3,12 @@
 Usage: MOCK_MASTER=1 python3 mock_ap.py <port>      (login admin / secret)
 Implements: auth/token, wlans/<r>/guests/<s>[/clients], wlans/<r>/clients, wireless,
 mesh (friendly/mode), device, schedule/guest, device/info/arptable, operation/reboot.
-Set MOCK_SYNC=1 on slaves to copy the master's settings ~12 s after a change (via MOCK_SHARED file).
+Set MOCK_SYNC=1 on slaves to copy the master's settings MOCK_SYNC_DELAY s (default 12) after a change
+(via the MOCK_SHARED file). MOCK_GROUP_SECS (default 0): after a change on the master, every AP refuses
+writes for that long with HTTP 201 "mesh grouping", like the real firmware.
 """
 import json,hashlib,base64,sys,random,os,time
-MASTER=os.environ.get('MOCK_MASTER')=='1'; SHARED=os.environ.get('MOCK_SHARED','/tmp/mock_master.json')
+MASTER=os.environ.get('MOCK_MASTER')=='1'; SYNC_DELAY=float(os.environ.get('MOCK_SYNC_DELAY','12')); GROUP_SECS=float(os.environ.get('MOCK_GROUP_SECS','0')); SHARED=os.environ.get('MOCK_SHARED','/tmp/mock_master.json')
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 USER,PW='admin','secret'
 CH='abc123'; TOK='T-'+sys.argv[1]
@@ -33,7 +35,7 @@ class H(BaseHTTPRequestHandler):
         if time.time()<DOWN[0]: return self.out(503,'rebooting')
         if p=='api/wireless':
             if not self.authed(True): return self.redirect()
-            if not MASTER and os.path.exists(SHARED+'.main') and time.time()-os.path.getmtime(SHARED+'.main')>12:
+            if not MASTER and os.environ.get('MOCK_SYNC')=='1' and os.path.exists(SHARED+'.main') and time.time()-os.path.getmtime(SHARED+'.main')>SYNC_DELAY:
                 d=json.load(open(SHARED+'.main'))
                 for k in ('5g','2g'): W[k]['wlans'][0].update({x:d[k]['wlans'][0][x] for x in ('ssid','enc-key','enc-method')})
             return self.out(200,W)
@@ -43,7 +45,7 @@ class H(BaseHTTPRequestHandler):
             if not self.authed(): return self.redirect()
             _,_,r,_,s=p.split('/'); k=(int(r),int(s))
             if k not in G: return self.out(400,'Invalid SSID ID')
-            if not MASTER and os.environ.get('MOCK_SYNC')=='1' and os.path.exists(SHARED) and time.time()-os.path.getmtime(SHARED)>12:
+            if not MASTER and os.environ.get('MOCK_SYNC')=='1' and os.path.exists(SHARED) and time.time()-os.path.getmtime(SHARED)>SYNC_DELAY:
                 for kk,v in json.load(open(SHARED)).items(): G[tuple(map(int,kk.split(',')))].update(v)
             return self.out(200,{"wlan":G[k]})
         if p=='api/schedule/guest':
@@ -69,17 +71,24 @@ class H(BaseHTTPRequestHandler):
                 return self.out(200,{"token":{"id":TOK}},[('Set-Cookie','id=7; HttpOnly'),('Set-Cookie','XSRF-TOKEN=xx')])
             return self.out(401,{"error":"bad"})
         self.out(405,'no')
+    def grouping(self):
+        g=SHARED+'.group'
+        return GROUP_SECS>0 and os.path.exists(g) and time.time()-os.path.getmtime(g)<GROUP_SECS
+    def mark_group(self):
+        if MASTER and GROUP_SECS>0: open(SHARED+'.group','w').close()
     def do_PUT(self):
         p=self.path.strip('/')
         if not self.authed(): return self.redirect()
+        if self.grouping():
+            self.body(); return self.out(201,{"text":"System setting is not applied during the mesh grouping.\rWhen the WPS LEDs of all slaves are solid, please try again."})
         if p=='api/wireless':
             b=self.body()['in-body']; LAST[0]=b
             json.dump(b,open('/tmp/mock_last_put.json','w'),indent=1)
             for k in ('5g','2g'):
                 W[k]['wlans'][0].update(b[k]['wlans'][0]); 
-            if MASTER: json.dump(W,open(SHARED+'.main','w'))
+            if MASTER: json.dump(W,open(SHARED+'.main','w')); self.mark_group()
             return self.out(200,{"result":"ok"})
         _,_,r,_,s=p.split('/'); w=self.body()['wlan']; G[(int(r),int(s))].update(w)
-        if MASTER: json.dump({f"{a},{b}":v for (a,b),v in G.items()},open(SHARED,'w'))
+        if MASTER: json.dump({f"{a},{b}":v for (a,b),v in G.items()},open(SHARED,'w')); self.mark_group()
         self.out(200,{"result":"ok"})
 ThreadingHTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()

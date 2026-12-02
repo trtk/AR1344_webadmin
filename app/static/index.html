@@ -125,14 +125,14 @@
   <section class="panel">
     <h2>Extra SSIDs (identical on all APs)</h2>
     <div class="muted" style="margin-bottom:10px">Each slot is one network with the same name, password and settings on every AP.
-      Saving writes the master first, then the same values to every other AP.</div>
+      Saving writes the <b>master only</b>; the mesh then updates the other APs (a few minutes). One change at a time.</div>
     <div style="overflow-x:auto"><table class="xtable">
       <thead><tr><th>Slot</th><th>5 GHz</th><th>2.4 GHz</th><th>SSID</th><th>Password</th><th>Security</th><th>Isolation</th><th>Hidden</th><th>On the APs</th><th></th></tr></thead>
       <tbody id="x-body"><tr><td colspan="10" class="muted">Loading…</td></tr></tbody>
     </table></div>
     <div class="actions" style="align-items:center">
-      <button id="x-sync">Make all APs match master</button>
-      <label class="chk" style="padding:0"><input type="checkbox" id="x-enforce"> Keep all APs in sync automatically, every</label>
+      <button id="x-sync" title="Compare every AP with the master; if one differs, re-send the master's settings so the mesh updates it">Check &amp; re-sync via master</button>
+      <label class="chk" style="padding:0"><input type="checkbox" id="x-enforce"> Check automatically (re-sync via master if needed), every</label>
       <input type="number" id="x-interval" min="1" max="1440" style="width:70px"> <span class="muted">min</span>
       <span class="muted" id="x-enf-state" style="font-size:12px"></span>
     </div>
@@ -386,10 +386,35 @@ async function loadExtra() {
       <td><input type="checkbox" class="x-iso" ${ref.isolate === "enable" ? "checked" : ""}></td>
       <td><input type="checkbox" class="x-hid" ${ref.hidden === "enable" ? "checked" : ""}></td>
       <td>${status}</td>
-      <td><button class="primary" data-xsave="${sl}">Save to all APs</button></td></tr>`;
+      <td><button class="primary" data-xsave="${sl}" ${JOB_RUNNING ? "disabled" : ""}>Save via master</button></td></tr>`;
   }).join("");
   [1, 2].forEach(sl => { const ref = (x.slots.find(z => z.radio === 0 && z.slot === sl).master || x.slots.find(z => z.radio === 1 && z.slot === sl).master || {});
     const sel = body.querySelector(`tr[data-slot="${sl}"] .x-method`); sel.value = CFG.methods.includes(ref.encryption?.method) ? ref.encryption.method : "WPA2"; });
+}
+
+// ---- background jobs (mesh changes take minutes: write master, wait for grouping, check slaves)
+let JOB_RUNNING = false;
+function setBusy(on) {
+  JOB_RUNNING = on;
+  document.querySelectorAll("button[data-xsave], #x-sync, #m-apply").forEach(b => b.disabled = on);
+}
+async function runJob(start, out, after) {
+  const r = await start;
+  if (!r.job) { out.innerHTML = `<div class="err">${esc(r.error || "could not start")}</div>`; return; }
+  return followJob(r.job, out, after);
+}
+async function followJob(id, out, after) {
+  setBusy(true);
+  while (true) {
+    const j = await api("GET", `/api/jobs/${id}`);
+    if (j.error) { out.innerHTML = `<div class="err">${esc(j.error)}</div>`; break; }
+    out.innerHTML = `<div class="muted">${esc(j.title)} – ${j.done ? "finished" : "running"} (${j.elapsed} s)</div>` +
+      j.log.map(l => `<div class="${l.level === "ok" ? "okc" : l.level === "err" ? "err" : "muted"}">[${l.t}s] ${esc(l.msg)}</div>`).join("");
+    if (j.done) break;
+    await sleep(2000);
+  }
+  setBusy(false);
+  if (after) after();
 }
 
 document.addEventListener("click", async ev => {
@@ -401,28 +426,17 @@ document.addEventListener("click", async ev => {
   if (q(".x-key").value) body.key = q(".x-key").value;
   if (!body.ssid) { $("#x-res").innerHTML = '<div class="err">SSID is required</div>'; return; }
   const on = [body.bands[0] && "5 GHz", body.bands[1] && "2.4 GHz"].filter(Boolean).join(" + ") || "OFF on both bands";
-  if (!confirm(`Write slot ${sl} to ALL ${CFG.hosts.length} APs?\n\nSSID "${body.ssid}" – ${on}\nEach AP restarts its Wi-Fi for a few seconds.`)) return;
-  b.disabled = true; $("#x-res").innerHTML = `Writing slot ${sl}: master first, then all other APs…`;
-  const r = await api("PUT", `/api/extra/${sl}`, body);
-  $("#x-res").innerHTML = (r.bands || []).map(o => `<div class="muted">${o.band} – ${o.iface}</div>` + o.results.map(fmtResult).join("")).join("")
-    + (r.ok ? '<div class="okc">Done – all APs written.</div>' : `<div class="err">${esc(r.error || "Some APs failed – see above. 'Make all APs match master' retries them.")}</div>`);
-  b.disabled = false; loadExtra(); CFG.hosts.forEach(loadAP);
+  if (!confirm(`Save slot ${sl} on the master (${apName(masterHost()) || masterHost()})?\n\nSSID "${body.ssid}" – ${on}\n\nThe mesh then updates the other APs; this can take a few minutes. Don't change anything else meanwhile.`)) return;
+  await runJob(api("PUT", `/api/extra/${sl}`, body), $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
 });
 
-$("#x-sync").onclick = async () => {
-  $("#x-sync").disabled = true; $("#x-res").innerHTML = "Comparing every AP with the master and fixing differences…";
-  const r = await api("POST", "/api/extra/sync", {});
-  $("#x-res").innerHTML = r.error ? `<div class="err">${esc(r.error)}</div>` :
-    `<div class="${r.ok ? "okc" : "err"}">Checked ${r.checked} slot(s) on the other APs. ${r.fixed.length ? "Fixed: " + esc(r.fixed.join(", ")) : "Nothing to fix."}</div>` +
-    r.errors.map(e => `<div class="err">✗ ${esc(e)}</div>`).join("");
-  $("#x-sync").disabled = false; loadExtra(); CFG.hosts.forEach(loadAP);
-};
+$("#x-sync").onclick = () => runJob(api("POST", "/api/extra/sync", {}), $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
 
 function showEnforce() {
   $("#x-enforce").checked = !!SETTINGS.enforce; $("#x-interval").value = SETTINGS.interval_min || 10;
   const st = SETTINGS.enforce_state || {}, lr = st.last_result;
   $("#x-enf-state").textContent = !SETTINGS.enforce ? "" : st.last_run
-    ? `last run ${st.last_run}: ${lr?.error ? "error – " + lr.error : (lr?.fixed?.length ? "fixed " + lr.fixed.join(", ") : "all identical") + (lr?.errors?.length ? `, ${lr.errors.length} error(s)` : "")}`
+    ? `last run ${st.last_run}: ${lr?.ok ? "OK" : "problems"}${lr?.summary ? " – " + lr.summary : ""}`
     : "first run within a minute";
   if (SETTINGS.warning) $("#x-enf-state").textContent += " · " + SETTINGS.warning;
 }
@@ -444,39 +458,12 @@ $("#m-apply").onclick = async () => {
   const band = r => ({ ssid: $(`#m${r}-ssid`).value.trim(), method: $(`#m${r}-method`).value, ...($(`#m${r}-key`).value ? { key: $(`#m${r}-key`).value } : {}) });
   const b0 = band(0), b1 = $("#m-same").checked ? { ...b0 } : band(1);
   if (!b0.ssid || !b1.ssid) { res.innerHTML = '<div class="err">SSID is required</div>'; return; }
-  const want = { 0: { ...m.main[0], ssid: b0.ssid, encryption: { ...m.main[0].encryption, method: b0.method, key: b0.key || m.main[0].encryption?.key } },
-                 1: { ...m.main[1], ssid: b1.ssid, encryption: { ...m.main[1].encryption, method: b1.method, key: b1.key || m.main[1].encryption?.key } } };
-  if (MAIN_KEY(want[0]) === MAIN_KEY(m.main[0]) && MAIN_KEY(want[1]) === MAIN_KEY(m.main[1])) { res.innerHTML = '<div class="muted">Nothing changed.</div>'; return; }
-  if (!confirm(`Change the MAIN Wi-Fi of the whole mesh on master ${master}?\n\n5 GHz: "${b0.ssid}" (${b0.method})\n2.4 GHz: "${b1.ssid}" (${b1.method})\n\nAll devices will reconnect. Slaves must follow through the mesh.`)) return;
-  $("#m-apply").disabled = true; $("#m-sync").innerHTML = "";
-  res.innerHTML = `Writing to master ${esc(master)}…`;
-  const r = await api("PUT", `/api/ap/${master}/main`, { 0: b0, 1: b1 });
-  res.innerHTML = r.ok ? `<div class="okc">✓ master accepted (HTTP ${r.status}). The AP restarts Wi-Fi – waiting 25 s…</div>`
-                       : `<div class="err">✗ ${esc(r.error || "HTTP " + r.status)} ${esc(JSON.stringify(r.response || "")).slice(0, 200)}</div>`;
-  if (!r.ok) { $("#m-apply").disabled = false; return; }
-  await sleep(25000);
-  const ref = { 0: MAIN_KEY(want[0]), 1: MAIN_KEY(want[1]) }, t0 = Date.now(), state = {};
-  const draw = () => { $("#m-sync").innerHTML = `<tr><th>AP</th><th>5 GHz main</th><th>2.4 GHz main</th></tr>` + CFG.hosts.map(h =>
-    `<tr><td>${apLabel(h)}${h === master ? ' <span class="role master">Master</span>' : ""}</td>${[0, 1].map(b => { const st = state[h + "|" + b];
-      return `<td>${!st ? '<span class="muted">waiting…</span>' : st.ok ? `<span class="okc">✓ (${st.t}s)</span>` : `<span class="muted">${esc(st.msg || "not yet")}</span>`}</td>`; }).join("")}</tr>`).join(""); };
-  draw();
-  while (Date.now() - t0 < 240000) {
-    await Promise.all(CFG.hosts.map(async h => {
-      if (state[h + "|0"]?.ok && state[h + "|1"]?.ok) return;
-      const g = await api("GET", `/api/ap/${h}/main`).catch(() => ({ ok: false, error: "no answer" }));
-      for (const b of [0, 1]) state[h + "|" + b] = g.ok ? { ok: MAIN_KEY(g.main[b]) === ref[b], t: Math.round((Date.now() - t0) / 1000) + 25, msg: g.ok ? `still "${g.main[b].ssid}"` : "" }
-                                                          : { ok: false, msg: "unreachable (reconnecting?)" };
-    }));
-    draw();
-    if (CFG.hosts.every(h => state[h + "|0"]?.ok && state[h + "|1"]?.ok)) break;
-    await sleep(10000);
-  }
-  const bad = CFG.hosts.filter(h => !(state[h + "|0"]?.ok && state[h + "|1"]?.ok));
-  res.innerHTML += bad.length ? `<div class="err">Not (yet) on the new main Wi-Fi: ${bad.map(esc).join(", ")}. Give them a few more minutes; if they stay offline, restart them or re-pair with WPS.</div>`
-                              : '<div class="okc">All APs use the new main Wi-Fi.</div>';
-  MAIN_FILLED = false; $("#m0-key").value = $("#m1-key").value = "";
-  CFG.hosts.forEach(loadAP);
-  $("#m-apply").disabled = false;
+  const same = (b, w) => b.ssid === w.ssid && b.method === w.encryption?.method && !b.key;
+  if (same(b0, m.main[0]) && same(b1, m.main[1])) { res.innerHTML = '<div class="muted">Nothing changed.</div>'; return; }
+  if (!confirm(`Change the MAIN Wi-Fi of the whole mesh on master ${apName(master) || master}?\n\n5 GHz: "${b0.ssid}" (${b0.method})\n2.4 GHz: "${b1.ssid}" (${b1.method})\n\nAll devices will reconnect. The mesh updates the slaves.`)) return;
+  $("#m-sync").innerHTML = "";
+  await runJob(api("PUT", "/api/main", { 0: b0, 1: b1 }), res, () => {
+    MAIN_FILLED = false; $("#m0-key").value = $("#m1-key").value = ""; CFG.hosts.forEach(loadAP); loadExtra(); });
 };
 
 async function restartAPs(hosts) {
@@ -575,6 +562,8 @@ $("#c-auto").onchange = e => { clearInterval(AUTO); if (e.target.checked) AUTO =
   };
   CFG.hosts.forEach(loadAP);
   setTimeout(loadExtra, 1500);   // after the first summaries so a detected master is known
+  const cur = await api("GET", "/api/jobs/current").catch(() => ({}));
+  if (cur.id && !cur.done) followJob(cur.id, cur.title.startsWith("main") ? $("#m-res") : $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
 })();
 </script>
 </body>

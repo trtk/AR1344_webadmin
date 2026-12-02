@@ -418,3 +418,114 @@ class TestLinkAggregation(unittest.TestCase):
         ok, log = self.run_fn(server.lag_persist_job("ap1"))
         self.assertFalse(ok)
         self.assertFalse(fake.persistent)
+
+
+# ---------------------------------------------------------------- VLAN per extra SSID
+class TestVlan(unittest.TestCase):
+    def setUp(self):
+        import vlan
+        self.vlan = vlan
+
+    def test_clean_map(self):
+        self.assertEqual(self.vlan.clean_map({"0/1": 20, "1/1": "20", "0/2": None, "1/2": ""}), {"wl0.2": 20, "wl1.2": 20})
+        for bad in ({"0/1": 0.5}, {"0/1": 5000}, {"2/1": 10}, {"0/1": "x"}):
+            with self.assertRaises((ValueError, TypeError)):
+                self.vlan.clean_map(bad)
+
+    def test_scripts_are_valid_shell(self):
+        for txt in (self.vlan.agent_script(), self.vlan.apply_cmd({"wl0.2": 20}), self.vlan.apply_cmd({}),
+                    self.vlan.persist_cmd({"wl0.2": 20}), self.vlan.persist_cmd({}), self.vlan.STATUS_SCRIPT):
+            r = subprocess.run(["sh", "-n"], input=txt, text=True, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr + txt[:200])
+
+    def test_agent_in_sandbox(self):
+        """Run the real agent against a fake /sys/class/net with stub brctl/ip/wlctl."""
+        root = tempfile.mkdtemp()
+        net, binp = os.path.join(root, "net"), os.path.join(root, "bin")
+        os.makedirs(os.path.join(net, "br0", "brif"))
+        os.makedirs(binp)
+        for i in ("eth0.0", "wl0", "wl0.1", "wl0.2", "wl0.3", "wl1.2", "wds0.0.1"):
+            os.makedirs(os.path.join(net, i))
+            open(os.path.join(net, "br0", "brif", i), "w").close()
+        stubs = {
+            "brctl": f'N={net}\ncase "$1" in addbr) mkdir -p $N/$2/brif;; delbr) rm -rf $N/$2;; '
+                     'addif) [ -d $N/$2/brif ] && : > $N/$2/brif/$3;; delif) rm -f $N/$2/brif/$3;; esac',
+            "ip": f'N={net}\n[ "$1 $2" = "link add" ] && mkdir -p $N/$6\n[ "$1 $2" = "link del" ] && rm -rf $N/$3\nexit 0',
+            "wlctl": '[ "$2" = "wl0" ] && echo 0 || echo 1',       # wl0 = uplink STA of a wireless slave
+            "logger": "exit 0"}
+        for name, body in stubs.items():
+            with open(os.path.join(binp, name), "w") as f:
+                f.write("#!/bin/sh\n" + body + "\n")
+            os.chmod(os.path.join(binp, name), 0o755)
+        agent = (self.vlan.agent_script().replace("N=/sys/class/net", f"N={net}")
+                 .replace("/tmp/kaon_vlan", os.path.join(root, "kv")).replace("/data/kaon_vlan", os.path.join(root, "pkv")))
+        with open(os.path.join(root, "agent.sh"), "w") as f:
+            f.write(agent)
+        env = dict(os.environ, PATH=binp + ":" + os.environ["PATH"])
+
+        def run(conf, action="once"):
+            with open(os.path.join(root, "kv.conf"), "w") as f:
+                f.write(self.vlan.conf_text(conf))
+            subprocess.run(["sh", os.path.join(root, "agent.sh"), action], env=env, check=True, capture_output=True)
+            return {b: sorted(os.listdir(os.path.join(net, b, "brif"))) for b in os.listdir(net)
+                    if b == "br0" or b.startswith("brv")}
+
+        br = run({"wl0.2": 20, "wl1.2": 20, "wl0.3": 2})      # VLAN 2 must not collide with SSID wl0.2
+        self.assertEqual(br["brv20"], ["v20-eth0.0", "v20-wds0.0.1", "v20-wl0", "wl0.2", "wl1.2"])
+        self.assertEqual(br["brv2"], ["v2-eth0.0", "v2-wds0.0.1", "v2-wl0", "wl0.3"])
+        self.assertNotIn("wl0.2", br["br0"])
+        os.remove(os.path.join(net, "brv20", "brif", "wl0.2"))          # stock CMS puts it back into br0
+        open(os.path.join(net, "br0", "brif", "wl0.2"), "w").close()
+        br = run({"wl0.2": 20, "wl1.2": 20, "wl0.3": 2})
+        self.assertIn("wl0.2", br["brv20"])
+        self.assertNotIn("wl0.2", br["br0"])
+        br = run({"wl0.2": 20})                                  # wl1.2 and VLAN 2 removed
+        self.assertNotIn("brv2", br)
+        self.assertIn("wl1.2", br["br0"])
+        self.assertIn("wl0.3", br["br0"])
+        br = run({}, "clear")
+        self.assertEqual(set(br), {"br0"})
+        self.assertFalse([n for n in os.listdir(net) if n.startswith("v")])
+        self.assertEqual(br["br0"], ["eth0.0", "wds0.0.1", "wl0", "wl0.1", "wl0.2", "wl0.3", "wl1.2"])
+
+    def test_apply_job_refuses_without_ssh_everywhere(self):
+        orig = (server.HOSTS, server.ssh_ok)
+        try:
+            server.HOSTS = ["a", "b"]
+            server.ssh_ok = lambda h: h == "a"
+            job = server.Job("t")
+            self.assertFalse(server.vlan_job(False)(job))
+            self.assertIn("No SSH for: b", "\n".join(l["msg"] for l in job.log))
+        finally:
+            server.HOSTS, server.ssh_ok = orig
+
+    def test_apply_job(self):
+        import vlan
+        state = {}
+
+        def fake(host, u, p, script, **kw):
+            if script == vlan.STATUS_SCRIPT:
+                conf = state.get(host, {})
+                vids = sorted(set(conf.values()))
+                br = "".join(f"brv{v} {' '.join(i for i, x in conf.items() if x == v)} v{v}-eth0.0\n" for v in vids)
+                return True, (f"@@VLANSUP\nyes\n@@RUN\n{'yes' if conf else 'no'}\n@@PERSIST\nno\n@@CONF\n"
+                              + "".join(f"{i} {v}\n" for i, v in conf.items())
+                              + f"@@BR\nbr0 eth0.0 wl0.1\n{br}@@LOG\n")
+            if "KAONVLANEOF" in script:
+                state[host] = {ln.split()[0]: int(ln.split()[1]) for ln in script.split("KAONVLANEOF\n")[1].split("<<'KAONVLANEOF'\n")[1].splitlines() if ln.strip()}
+                return True, "applied\n"
+            return False, "?"
+        orig = (server.HOSTS, server.ssh_ok, ssh_shell.run_script, server.time.sleep, dict(server.SETTINGS))
+        try:
+            server.HOSTS = ["a", "b"]
+            server.ssh_ok = lambda h: True
+            ssh_shell.run_script = fake
+            server.time.sleep = lambda s: None
+            server.SETTINGS["vlans"] = {"0/1": 20, "1/1": 20}
+            job = server.Job("t")
+            self.assertTrue(server.vlan_job(False)(job), job.log)
+            self.assertEqual(state["b"], {"wl0.2": 20, "wl1.2": 20})
+            self.assertIn("a: wl0.2 in VLAN 20 via v20-eth0.0", "\n".join(l["msg"] for l in job.log))
+        finally:
+            server.HOSTS, server.ssh_ok, ssh_shell.run_script, server.time.sleep = orig[:4]
+            server.SETTINGS.clear(); server.SETTINGS.update(orig[4])

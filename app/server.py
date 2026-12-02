@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kaon import BANDS, GUEST_SLOTS, MAIN_METHODS, METHODS, APError, KaonAP, iface_name  # noqa: E402
 import ssh_shell  # noqa: E402
 import lag  # noqa: E402
+import vlan  # noqa: E402
 
 HOSTS = [h.strip() for h in os.environ.get("AP_HOSTS", "").split(",") if h.strip()]
 AP_USER = os.environ.get("AP_USER", "admin")
@@ -47,7 +48,7 @@ UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
-VERSION = "11"
+VERSION = "12"
 COOKIE = "km_session"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -55,7 +56,7 @@ APS = {h: KaonAP(h, AP_USER, AP_PASSWORD) for h in HOSTS}
 ROLES = {}   # host -> "master" | "slave" | None, from the last summary
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
-SETTINGS = {"master": "", "enforce": False, "interval_min": 10, "lag": {}}
+SETTINGS = {"master": "", "enforce": False, "interval_min": 10, "lag": {}, "vlans": {}}
 ENFORCE_STATE = {"last_run": None, "last_result": None, "next_run": None}
 GROUPING_WAIT = int(os.environ.get("GROUPING_WAIT", "300"))   # s to keep retrying while the mesh is grouping
 SYNC_WAIT = int(os.environ.get("SYNC_WAIT", "300"))           # s to wait for the slaves to follow the master
@@ -673,6 +674,74 @@ def lag_remove_job(host):
     return fn
 
 
+# ------------------------------------------------------------------ VLAN per extra SSID (all APs, over SSH)
+def vlan_ifmap():
+    return vlan.clean_map(SETTINGS.get("vlans"))
+
+
+def vlan_status(host, ifmap=None):
+    if not ssh_ok(host):
+        return {"host": host, "ok": False, "error": "SSH not enabled for this AP"}
+    ok, out = ssh_shell.run_script(host, SSH_USER, SSH_PASSWORD, vlan.STATUS_SCRIPT)
+    if not ok:
+        return {"host": host, "ok": False, "error": out.splitlines()[0] if out else "SSH failed"}
+    return {"host": host, "ok": True, **vlan.parse_status(out, vlan_ifmap() if ifmap is None else ifmap)}
+
+
+def vlan_job(persist):
+    def fn(job):
+        ifmap = vlan_ifmap()
+        missing = [h for h in HOSTS if not ssh_ok(h)]
+        if missing:
+            job.add("refused: VLANs must be set on EVERY AP, otherwise clients of that SSID on an AP without "
+                    f"SSH land in the main LAN. No SSH for: {', '.join(missing)} (add them to SSH_HOSTS)", "err")
+            return False
+        job.add("VLANs: " + (", ".join(f"{i} → VLAN {v}" for i, v in sorted(ifmap.items())) or "none (removing all)"))
+        pre = list(POOL.map(lambda h: vlan_status(h, ifmap), HOSTS))
+        bad = [p for p in pre if not p["ok"] or (ifmap and not p["supported"])]
+        for p in bad:
+            job.add(f"{p['host']}: " + (p.get("error") or "no 802.1Q VLAN support (/proc/net/vlan missing)"), "err")
+        if bad:
+            job.add("nothing was changed", "err")
+            return False
+        ok_all = True
+        for h in HOSTS:
+            ok, out = ssh_shell.run_script(h, SSH_USER, SSH_PASSWORD, vlan.apply_cmd(ifmap))
+            if not ok or "applied" not in out:
+                job.add(f"{h}: apply failed – {out[-200:]}", "err")
+                ok_all = False
+                continue
+            job.add(f"{h}: applied", "ok")
+            if persist:
+                ok, out = ssh_shell.run_script(h, SSH_USER, SSH_PASSWORD, vlan.persist_cmd(ifmap))
+                if ok and "persisted" in out:
+                    job.add(f"{h}: {'kept after reboot' if ifmap else 'boot hook removed'}", "ok")
+                else:
+                    job.add(f"{h}: could not make it permanent – {out[-200:]}", "err")
+                    ok_all = False
+        if not ifmap:
+            return ok_all
+        job.add("checking the bridges on every AP…")
+        time.sleep(8)
+        for h in HOSTS:
+            st = vlan_status(h, ifmap)
+            if not st["ok"]:
+                job.add(f"{h}: status failed – {st['error']}", "err")
+                ok_all = False
+                continue
+            for c in st["checks"]:
+                if c["ok"]:
+                    job.add(f"{h}: {c['iface']} in VLAN {c['vid']} via {', '.join(c['trunks'])}", "ok")
+                elif c["in_bridge"]:
+                    job.add(f"{h}: {c['iface']} is in brv{c['vid']} but has no tagged uplink yet", "err")
+                    ok_all = False
+            for leak in st["leaks"]:
+                job.add(f"{h}: {leak} is still in br0 (main LAN)", "err")
+                ok_all = False
+        return ok_all
+    return fn
+
+
 def enforcer():
     while True:
         time.sleep(30)
@@ -901,6 +970,24 @@ class Handler(BaseHTTPRequestHandler):
                     if errs:
                         return self._send(400, {"ok": False, "error": "; ".join(errs)})
                     return self._send(200, set_one(host, r, s, ch))
+            # VLAN per extra SSID
+            if method == "GET" and p == ["api", "vlan"]:
+                return self._send(200, {"config": SETTINGS.get("vlans", {}), "ssh_hosts": [h for h in HOSTS if ssh_ok(h)],
+                                        "all_ssh": all(ssh_ok(h) for h in HOSTS)})
+            if method == "PUT" and p == ["api", "vlan"]:
+                b = self._body()
+                try:
+                    vlan.clean_map(b)
+                except (ValueError, TypeError) as e:
+                    return self._send(400, {"ok": False, "error": str(e)})
+                SETTINGS["vlans"] = {k: (int(v) if v not in (None, "", 0, "0") else None) for k, v in b.items()}
+                return self._send(200, {"ok": True, "config": SETTINGS["vlans"], "warning": save_settings()})
+            if method == "GET" and p == ["api", "vlan", "status"]:
+                return self._send(200, {"aps": list(POOL.map(vlan_status, HOSTS))})
+            if method == "POST" and p == ["api", "vlan", "apply"]:
+                persist = bool(self._body().get("persist"))
+                job = start_job("VLAN apply", vlan_job(persist))
+                return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
             # /api/lag/<host>/(status|config|test|persist|remove)
             if len(p) == 4 and p[:2] == ["api", "lag"]:
                 host, action = p[2], p[3]

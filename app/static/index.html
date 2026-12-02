@@ -76,7 +76,7 @@
   .bandrow .bn { width: 70px; padding-bottom: 7px; font-weight: 600; }
   button.danger { color: var(--bad); }
   .xtable td, .xtable th { white-space: nowrap; }
-  .xtable input[type=text] { width: 190px; }
+  .xtable input[type=text] { width: 165px; }
   .xtable input[type=password] { width: 130px; }
   .xtable td, .xtable th { padding-left: 4px; padding-right: 4px; }
   .xtable .sub { font-size: 11px; color: var(--warn); white-space: normal; }
@@ -129,8 +129,8 @@
     <div class="muted" style="margin-bottom:10px">Each line is one network on one band, with the same name, password and settings on every AP.
       Saving writes the <b>master only</b>; the mesh then updates the other APs (a few minutes). One change at a time.</div>
     <div style="overflow-x:auto"><table class="xtable">
-      <thead><tr><th>Band</th><th>Slot</th><th>Enabled</th><th>SSID</th><th>Password</th><th>Security</th><th>Isolation</th><th>Hidden</th><th>On the APs</th><th></th></tr></thead>
-      <tbody id="x-body"><tr><td colspan="10" class="muted">Loading…</td></tr></tbody>
+      <thead><tr><th>Band</th><th>Slot</th><th>Enabled</th><th>SSID</th><th>Password</th><th>Security</th><th>Isolation</th><th>Hidden</th><th title="Optional 802.1Q VLAN ID (1–4094). Empty = main LAN.">VLAN</th><th>On the APs</th><th></th></tr></thead>
+      <tbody id="x-body"><tr><td colspan="11" class="muted">Loading…</td></tr></tbody>
     </table></div>
     <div class="actions" style="align-items:center">
       <button id="x-sync" title="Compare every AP with the master; if one differs, re-send the master's settings so the mesh updates it">Check &amp; re-sync via master</button>
@@ -138,6 +138,17 @@
       <input type="number" id="x-interval" min="1" max="1440" style="width:70px"> <span class="muted">min</span>
       <span class="muted" id="x-enf-state" style="font-size:12px"></span>
     </div>
+    <div class="actions" style="align-items:center;border-top:1px solid var(--line);padding-top:12px">
+      <b style="font-size:13px">VLANs (optional)</b>
+      <button class="primary" id="v-apply" title="Save the VLAN column and apply it on every AP over SSH">Apply VLANs on all APs</button>
+      <label class="chk" style="padding:0"><input type="checkbox" id="v-persist"> Keep after reboot</label>
+      <button class="danger" id="v-remove">Remove all VLANs</button>
+      <button id="v-status">VLAN status</button>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:6px">An SSID with a VLAN leaves every AP tagged with that VLAN ID on the wired uplink and the mesh backhaul;
+      the APs themselves stay in the untagged main LAN. Your switch/router must carry the VLAN (tagged) and serve it (DHCP).
+      Needs SSH on <b>all</b> APs.</div>
+    <div id="v-stat" style="margin-top:8px;font-size:13px"></div>
     <div class="results mono" id="x-res"></div>
   </section>
 
@@ -369,7 +380,35 @@ document.addEventListener("click", async ev => {
   }
 });
 
-let SETTINGS = {};
+let SETTINGS = {}, VLAN = {}, VLAN_STATUS_SHOWN = false;
+
+async function loadVlanStatus() {
+  const out = $("#v-stat");
+  out.innerHTML = '<span class="muted">Reading VLAN state over SSH…</span>';
+  const r = await api("GET", "/api/vlan/status");
+  out.innerHTML = (r.aps || []).map(a => {
+    const who = apLabel(a.host);
+    if (!a.ok) return `<div>${who}: <span class="err">${esc(a.error)}</span></div>`;
+    const parts = a.checks.map(c => c.ok ? `<span class="okc">${esc(c.iface)}→VLAN ${c.vid} ✓</span>`
+                                         : `<span class="err">${esc(c.iface)}→VLAN ${c.vid} ✗</span>`);
+    const extra = [a.supported ? "" : '<span class="err">no 802.1Q support</span>', a.running ? "agent running" : (a.checks.length ? '<span class="err">agent not running</span>' : ""),
+                   a.persistent ? "kept after reboot" : (a.checks.length ? "until reboot" : ""),
+                   a.leaks.length ? `<span class="err">still in main LAN: ${esc(a.leaks.join(", "))}</span>` : ""].filter(Boolean);
+    return `<div>${who}: ${parts.join(" · ") || '<span class="muted">no VLANs</span>'}${extra.length ? ' <span class="muted">· ' + extra.join(" · ") + "</span>" : ""}</div>`;
+  }).join("");
+  if (!VLAN.all_ssh) out.innerHTML += '<div class="err">Not every AP has SSH enabled – VLANs can only be applied when all APs are in SSH_HOSTS.</div>';
+}
+
+function vlanForm() {
+  const m = {};
+  document.querySelectorAll("#x-body tr[data-r]").forEach(tr => { const v = tr.querySelector(".x-vlan").value.trim(); m[tr.dataset.r + "/" + tr.dataset.slot] = v ? Number(v) : null; });
+  return m;
+}
+async function applyVlans(map, persist, what) {
+  const save = await api("PUT", "/api/vlan", map);
+  if (!save.ok) { $("#x-res").innerHTML = `<div class="err">${esc(save.error)}</div>`; return; }
+  await runJob(api("POST", "/api/vlan/apply", { persist }), $("#x-res"), () => { loadExtra(); loadVlanStatus(); });
+}
 const XKEY = w => w ? [w.ssid, w.encryption?.method, w.encryption?.key, w.isolate, w.hidden].join("|") : "";
 const short = h => apName(h) || h.split(".").pop();
 
@@ -378,6 +417,8 @@ async function loadExtra() {
   const body = $("#x-body");
   if (!x.slots) { body.innerHTML = `<tr><td colspan="11" class="err">${esc(x.error || "failed")}</td></tr>`; return; }
   if (!x.master) { body.innerHTML = '<tr><td colspan="11" class="err">Choose the mesh master at the top first.</td></tr>'; return; }
+  VLAN = await api("GET", "/api/vlan");
+  if (!VLAN_STATUS_SHOWN && Object.values(VLAN.config || {}).some(v => v)) { VLAN_STATUS_SHOWN = true; loadVlanStatus(); }
   const methods = CFG.methods.map(m => `<option>${esc(m)}</option>`).join("");
   const order = [[0, 1], [0, 2], [1, 1], [1, 2]];          // 5 GHz slots, then 2.4 GHz slots
   body.innerHTML = order.map(([r, sl], i) => {
@@ -396,6 +437,7 @@ async function loadExtra() {
       <td><select class="x-method">${methods}</select></td>
       <td><input type="checkbox" class="x-iso" ${w.isolate === "enable" ? "checked" : ""}></td>
       <td><input type="checkbox" class="x-hid" ${w.hidden === "enable" ? "checked" : ""}></td>
+      <td><input type="number" class="x-vlan" min="1" max="4094" placeholder="–" style="width:72px" value="${esc(VLAN.config?.[r + "/" + sl] ?? "")}"></td>
       <td>${status}</td>
       <td><div style="display:flex;gap:6px"><button class="primary" data-xsave ${JOB_RUNNING ? "disabled" : ""}>Save via master</button>
         <button class="danger" data-xoff ${JOB_RUNNING || !on ? "disabled" : ""} title="Switch this SSID off on this band (name and password are kept)">Disable</button></div></td></tr>`;
@@ -410,7 +452,7 @@ async function loadExtra() {
 let JOB_RUNNING = false;
 function setBusy(on) {
   JOB_RUNNING = on;
-  document.querySelectorAll("button[data-xsave], #x-sync, #m-apply").forEach(b => b.disabled = on);
+  document.querySelectorAll("button[data-xsave], #x-sync, #m-apply, #v-apply, #v-remove").forEach(b => b.disabled = on);
   if (on) document.querySelectorAll('button[data-lag="test"], button[data-lag="persist"], button[data-lag="remove"]').forEach(b => b.disabled = true);
   document.querySelectorAll("button[data-xoff]").forEach(b => b.disabled = on || b.closest("tr").dataset.on !== "1");
 }
@@ -454,6 +496,19 @@ document.addEventListener("click", async ev => {
   if (!confirm(`Disable ${rowLabel(tr)} ("${tr.querySelector(".x-ssid").value}") on the whole mesh?\n\nIt is switched off on the master (${masterLabel()}); the mesh then turns it off on the other APs. Name and password are kept.`)) return;
   await runJob(api("POST", `/api/extra/${tr.dataset.r}/${tr.dataset.slot}/disable`, {}), $("#x-res"), afterJob);
 });
+
+$("#v-apply").onclick = () => {
+  const m = vlanForm(), list = Object.entries(m).filter(([, v]) => v).map(([k, v]) => `${k.startsWith("0") ? "5 GHz" : "2.4 GHz"} slot ${k.split("/")[1]} → VLAN ${v}`);
+  if (Object.values(m).some(v => v !== null && !(v >= 1 && v <= 4094))) { $("#x-res").innerHTML = '<div class="err">VLAN ID must be 1–4094</div>'; return; }
+  if (!confirm(`Apply VLANs on ALL ${CFG.hosts.length} APs?\n\n${list.join("\n") || "(no VLANs – this removes them)"}\n\n${$("#v-persist").checked ? "Kept after reboot." : "Until the next reboot (tick 'Keep after reboot' to make it permanent)."}`)) return;
+  applyVlans(m, $("#v-persist").checked);
+};
+$("#v-remove").onclick = () => {
+  if (!confirm("Remove ALL VLANs on every AP?\n\nThe extra SSIDs go back into the main LAN and the boot hooks are removed.")) return;
+  const m = {}; ["0/1", "0/2", "1/1", "1/2"].forEach(k => m[k] = null);
+  applyVlans(m, true);
+};
+$("#v-status").onclick = loadVlanStatus;
 
 $("#x-sync").onclick = () => runJob(api("POST", "/api/extra/sync", {}), $("#x-res"), afterJob);
 

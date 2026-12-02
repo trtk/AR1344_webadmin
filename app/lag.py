@@ -48,7 +48,7 @@ setup() {{
   if [ -f /proc/net/bonding/bond0 ] && grep -q "Slave Interface: eth0" /proc/net/bonding/bond0; then
     log "bond0 already active"; return 0
   fi
-  lsmod | grep -q '^bonding' || insmod /lib/modules/$(uname -r)/kernel/drivers/net/bonding/bonding.ko max_bonds=2
+  grep -q '^bonding ' /proc/modules || insmod /lib/modules/$(uname -r)/kernel/drivers/net/bonding/bonding.ko max_bonds=2
   [ -d /sys/class/net/bond0 ] || echo +bond0 > /sys/class/net/bonding_masters
   ip link set bond0 down
   echo $MODE > $B/mode
@@ -125,7 +125,7 @@ echo "@@ETH"; for e in eth0 eth1; do echo "$e $(cat /sys/class/net/$e/operstate 
 echo "@@PERSIST"; [ -e {RC_LINK} ] && echo yes || echo no
 echo "@@CONFIRMED"; [ -f {CONFIRM_FILE} ] && echo yes || echo no
 echo "@@UPLINK"; for i in wl0 wl1; do echo "$i ap=$(wlctl -i $i ap 2>/dev/null) bssid=$(wlctl -i $i bssid 2>/dev/null)"; done
-echo "@@FC"; fcctl status 2>&1 | head -2
+echo "@@FC"; fcctl status 2>&1 | sed -n 1,2p
 echo "@@LOG"; tail -15 {LOG_FILE} 2>/dev/null
 """
 

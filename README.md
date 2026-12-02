@@ -17,6 +17,7 @@ A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh a
   - The 2 free slots per band (`wlX.2`, `wlX.3`) are managed as mesh-wide networks: one line per band, so 5 GHz and 2.4 GHz are set independently.
   - Saving writes the master; the app then waits until every slave has the same values.
   - **Disable** switches that line's SSID off, again on the master only; the name and password are kept for re-enabling.
+  - **Optional VLAN** per line (802.1Q ID 1–4094): clients of that SSID leave every AP tagged with that VLAN on the wired uplink and the mesh backhaul, while the APs stay in the untagged main LAN. Applied on every AP over SSH, with an option to keep it after reboot. See below.
   - Each slot shows whether it's identical on all APs or which AP differs.
   - **Check & re-sync via master** and the optional periodic check compare all APs. If one differs, they re-send the master's settings, so the mesh updates it again.
 - **Link aggregation, per AP** (SSH): bonds `eth0` + `eth1` into `bond0` and puts it in the LAN bridge.
@@ -92,6 +93,19 @@ Before **Test**:
 - Plug in both cables.
 
 If anything goes wrong, the AP restarts itself and comes back without the bond. A plain restart also undoes an unconfirmed or non-permanent bond.
+
+## VLAN per extra SSID – how it works
+The stock firmware bridges every SSID into `br0`. For an SSID with a VLAN ID, a small agent on each AP (`app/vlan.py`):
+1. Creates a bridge `brv<VID>` and moves the SSID's interface (e.g. `wl0.2`) into it.
+2. Creates an 802.1Q sub-interface `v<VID>-<trunk>` on each *trunk* member of `br0`, and adds it to `brv<VID>`. Trunks are the wired uplink (`eth*` / `bond0`), the mesh backhaul (`wds*`) and, on a wireless slave, its uplink STA interface (`wl0` / `wl1`).
+3. Checks every 5 s and repairs the layout. The stock software puts the SSID back into `br0` whenever Wi-Fi restarts, and new mesh backhaul links appear dynamically.
+
+Requirements and limits:
+- **SSH on every AP.** The app refuses otherwise, because on an AP without the agent, that SSID's clients would land in the main LAN.
+- **Your network must carry the VLAN tagged** to the AP that's wired to the router (switch port in trunk mode). Something must serve the VLAN, e.g. a router VLAN interface with DHCP.
+- **Short window after a Wi-Fi restart.** For up to ~5 s after a Wi-Fi restart (for example after saving an SSID), the stock software has the SSID back in `br0` until the agent moves it again.
+- **Untested combinations.** Tagged traffic over the Kaon wireless mesh backhaul and with the Broadcom flow cache hasn't been verified on every firmware. Check with **VLAN status**, and test with a client before relying on it for isolation.
+- **Undoing:** **Remove all VLANs** puts the SSIDs back into `br0` and removes the boot hook. A VLAN setup that isn't kept after reboot also disappears on restart.
 
 ## Notes and limits
 - **Main SSID:** changing it on the master makes all clients reconnect. The slaves must follow through the mesh. If one stays offline, restart it or re-pair it with WPS.

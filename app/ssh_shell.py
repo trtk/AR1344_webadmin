@@ -96,7 +96,7 @@ echo "### wifi"
 for i in wl0 wl0.1 wl0.2 wl0.3 wl1 wl1.1 wl1.2 wl1.3; do
   if [ -d /sys/class/net/$i ]; then echo "$i bss=$(wlctl -i $i bss 2>/dev/null) ap=$(wlctl -i $i ap 2>/dev/null) ssid=$(wlctl -i $i ssid 2>/dev/null | sed 's/Current SSID: //') clients=$(wlctl -i $i assoclist 2>/dev/null | grep -c assoclist)"; fi
 done
-echo "### uplink"; for i in wl0 wl1; do echo "-- $i"; wlctl -i $i status 2>/dev/null | head -4; done
+echo "### uplink"; for i in wl0 wl1; do echo "-- $i"; wlctl -i $i status 2>/dev/null | sed -n 1,4p; done
 """
 
 CLIENTS_SCRIPT = r"""

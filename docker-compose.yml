@@ -1,0 +1,13 @@
+services:
+  kaon-manager:
+    build: .
+    container_name: kaon-manager
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8080:8080"
+    volumes:
+      - kaon-data:/data     # settings.json (mesh master, auto-sync)
+
+volumes:
+  kaon-data:

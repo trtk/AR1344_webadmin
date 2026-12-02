@@ -1,0 +1,92 @@
+# Kaon AP manager
+
+A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh access points ("Telekom WiFi Extra") from one page. It talks to the APs' own web API, the one behind the stock web UI and the Kaon app. The firmware is not modified.
+
+![SSIDs tab](docs/screenshot-ssids.png)
+
+## Features
+- **Mesh-aware**
+  - Each AP's name comes from `friendly` in `api/mesh`.
+  - Master or slave comes from `mode` in `api/mesh`. You can override it in the page or with `MASTER_HOST`.
+  - Changes for the whole mesh are written to the master.
+- **Main Wi-Fi (base SSID)**
+  - Change the name, password and security per band, or the same on both.
+  - It's written to the master only, because the main SSID is also the mesh backhaul.
+  - After the change, the app checks every AP and shows when each one picks up the new settings.
+- **Extra SSIDs, identical on every AP**
+  - The 2 free slots per band (`wlX.2`, `wlX.3`) are managed as mesh-wide networks.
+  - Saving writes the master, then exactly the same values to every other AP.
+  - Each slot shows whether it's identical on all APs or which AP differs.
+  - **Make all APs match master** fixes differences once. **Auto-sync** fixes drift every N minutes.
+- **Clients**
+  - Every connected device on all APs, with signal, Tx/Rx rate, channel width, connected and idle time, and traffic.
+  - The data comes from `wlctl` over SSH where available, otherwise from the AP's web API.
+  - The APs' own uplinks and other mesh nodes are tagged and hidden by default.
+- **Restart** one AP, or all of them (slaves first, the master last), with "back online after N s" progress.
+- **Status over SSH** (read-only): Ethernet links, bridge members, LACP bond state, Wi-Fi interfaces.
+- **Own sign-in page** with sessions, lockout after repeated failures, and JSON-only writes.
+
+![Clients tab](docs/screenshot-clients.png)
+
+## Quick start
+```sh
+git clone https://github.com/trtk/AR1344_webadmin.git
+cd AR1344_webadmin
+cp .env.example .env        # set AP_HOSTS, AP_PASSWORD, UI_PASSWORD
+docker compose up -d --build
+```
+Open `http://<docker-host>:8080` and sign in with `UI_USER` / `UI_PASSWORD`. The header shows the running version.
+
+**Updating:** run `git pull && docker compose up -d --build`. Plain `docker compose up -d` keeps running the old image.
+
+## Configuration (`.env`)
+| Variable | Default | Meaning |
+|---|---|---|
+| `AP_HOSTS` | – | Comma-separated AP addresses |
+| `AP_USER` / `AP_PASSWORD` | `admin` / – | Web login of the APs (same on all) |
+| `UI_USER` / `UI_PASSWORD` | `admin` / – | Login for this app. **Set it.** An empty password means no login at all |
+| `MASTER_HOST` | – | Force the mesh master instead of detecting it |
+| `SSH_ENABLED` | `1` | Use SSH for status and client details |
+| `SSH_HOSTS` | all | Only these APs are contacted over SSH |
+| `SSH_USER` / `SSH_PASSWORD` | = AP login | SSH credentials |
+| `SSH_SHELL_ESCAPE` | `echo ; exec /bin/sh -i` | Command that leaves the Broadcom CLI for a real shell |
+| `SESSION_HOURS` | `12` | Login lifetime ("keep me signed in" = 30 days) |
+| `COOKIE_SECURE` | `0` | Set to `1` behind an HTTPS reverse proxy |
+| `PORT` | `8080` | Listen port. Change the `ports:` mapping in `docker-compose.yml` too |
+
+The master choice and auto-sync settings are stored in `settings.json` in the `kaon-data` Docker volume.
+
+## How it talks to the APs
+- **Login:**
+  1. `GET /api/auth/token` returns a challenge.
+  2. `POST /api/auth/token` with `md5(user_pass_challenge)` returns a token, sent as `X-Auth-Token`, plus session cookies.
+- **Extra SSIDs:** `GET`/`PUT /api/wlans/<radio>/guests/<slot>`. Radio 0 is 5 GHz, radio 1 is 2.4 GHz; slot 1 is `wlX.2`, slot 2 is `wlX.3`.
+- **Main SSID:** `GET`/`PUT /api/wireless`, the same request body the stock page sends. Radio settings are passed through unchanged.
+- **Names and roles:** `GET /api/mesh` (`friendly`, `mode`).
+- **Clients:** `GET /api/wlans/<radio>/clients`, plus `wlctl assoclist` / `sta_info` over SSH.
+- **Restart:** `POST /api/operation/reboot`.
+- **SSH:** SSH on these units lands in the Broadcom CMS CLI. The app opens an interactive session, sends `SSH_SHELL_ESCAPE`, then runs only read-only commands between markers.
+
+## Notes and limits
+- **Main SSID:** changing it on the master makes all clients reconnect. The slaves must follow through the mesh. If one stays offline, restart it or re-pair it with WPS.
+- **Extra slots and `br0`:** in the stock config only slot 2 (`wl0.3`) is attached to the LAN bridge `br0`. After enabling a slot, check with **Status (SSH)** that its interface is in `br0`.
+- **AP web server:** it's single-threaded. The app sends one request per AP at a time. Using the stock web UI at the same time may log you out there.
+- **HTTP:** the app serves plain HTTP. Use a reverse proxy for HTTPS, and keep `.env` private.
+
+## Development
+```sh
+python -m unittest discover -s tests -v
+```
+The tests start fake APs (`tests/mock_ap.py`) and the server locally, so no hardware is needed. You can also run the UI against the fakes:
+```sh
+MOCK_MASTER=1 python tests/mock_ap.py 18017 &      # login admin / secret
+python tests/mock_ap.py 18018 &
+AP_HOSTS=127.0.0.1:18017,127.0.0.1:18018 AP_PASSWORD=secret UI_PASSWORD=ui DATA_DIR=/tmp/km SSH_ENABLED=0 python app/server.py
+```
+The app needs only the Python standard library. `paramiko` is used for SSH, and is installed in the Docker image.
+
+## Disclaimer
+This is an unofficial hobby project. It is not affiliated with or endorsed by Kaon Broadband or Deutsche Telekom / Magyar Telekom. It was tested against firmware `5027p1AR13441481951`; other firmware may behave differently. Use it at your own risk: wrong Wi-Fi settings can disconnect mesh nodes and clients.
+
+## License
+MIT – see [LICENSE](LICENSE).

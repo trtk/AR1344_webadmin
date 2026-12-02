@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaon AP manager</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #fff; --text: #1c2330; --muted: #677085; --line: #e2e5ea;
+    --accent: #2f6fde; --ok: #1f9d55; --warn: #c98a07; --bad: #d64545; --chip: #eef1f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --panel: #1c2028; --text: #e6e9ef; --muted: #8d95a7; --line: #2c323d;
+            --accent: #6c9cf5; --chip: #262c37; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  header .sp { flex: 1; }
+  main { padding: 20px 24px 40px; max-width: 1400px; margin: 0 auto; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 18px; }
+  .panel h2 { font-size: 15px; margin: 0 0 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 18px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+  input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; }
+  input[type=text], input[type=password] { width: 190px; }
+  label.chk { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 13px; padding-bottom: 6px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--chip); color: var(--text); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .card-head .dot { order: -2; }
+  .card-head .name { order: -1; font-weight: 650; font-size: 15px; }
+  .card-head .host { color: var(--muted); font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); } .dot.wait { background: var(--warn); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: 12px; color: var(--muted); font-weight: 500; border-top: none; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: var(--chip); }
+  .badge.on { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); }
+  .err { color: var(--bad); }
+  .okc { color: var(--ok); }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; max-height: 420px; overflow: auto; white-space: pre-wrap; margin: 10px 0 0; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .editrow td { background: var(--bg); }
+  .results div { padding: 3px 0; }
+  .keycell { cursor: pointer; }
+  #aps td:nth-child(2), #aps td:nth-child(5) { white-space: nowrap; }
+  nav.tabs { display: flex; gap: 4px; margin-left: 18px; }
+  nav.tabs { background: var(--chip); padding: 3px; border-radius: 8px; }
+  nav.tabs button { border: none; background: none; padding: 6px 16px; border-radius: 6px; color: var(--muted); font-weight: 500; }
+  nav.tabs button.active { background: var(--panel); color: var(--text); font-weight: 650; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .ctable td, .ctable th { white-space: nowrap; }
+  .ctable td.wrap { white-space: normal; }
+  .rssi { font-weight: 600; }
+  .rssi.g { color: var(--ok); } .rssi.m { color: var(--warn); } .rssi.b { color: var(--bad); }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--chip); color: var(--muted); }
+  .apstat { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; margin-bottom: 10px; }
+  .diff { background: color-mix(in srgb, var(--warn) 22%, transparent); border-radius: 4px; }
+  .role { font-size: 11px; padding: 1px 8px; border-radius: 8px; background: var(--chip); color: var(--muted); }
+  .role.master { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); font-weight: 600; }
+  .synct td { padding: 4px 8px; }
+  .note { font-size: 12px; color: var(--warn); margin-top: 6px; }
+  .maintag { font-size: 10px; padding: 0 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); margin-left: 4px; }
+  tr.mainrow td { font-weight: 550; }
+  .warnbox { border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent);
+             border-radius: 8px; padding: 8px 12px; font-size: 13px; margin: 4px 0 12px; }
+  .bandrow { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 8px; }
+  .bandrow .bn { width: 70px; padding-bottom: 7px; font-weight: 600; }
+  button.danger { color: var(--bad); }
+  .xtable td, .xtable th { white-space: nowrap; }
+  .xtable input[type=text], .xtable input[type=password] { width: 160px; }
+  .xtable .sub { font-size: 11px; color: var(--warn); white-space: normal; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Kaon AP manager</h1>
+  <nav class="tabs"><button data-tab="ssids" class="active">SSIDs</button><button data-tab="clients">Clients</button></nav>
+  <span class="muted" id="meta"></span>
+  <span class="sp"></span>
+  <button id="refresh">Refresh</button>
+  <button id="restart-all" class="danger">Restart all</button>
+  <span class="muted" id="who"></span>
+  <button id="logout" hidden>Sign out</button>
+</header>
+<main>
+<div id="tab-ssids">
+  <section class="panel row" style="align-items:center;padding:10px 18px">
+    <label style="flex-direction:row;align-items:center;gap:10px;font-size:13px;color:var(--text)"><b>Mesh master</b>
+      <select id="a-master"></select></label>
+    <span class="muted" style="font-size:12px">Detected from the APs; changes for the whole mesh are written here.</span>
+  </section>
+  <section class="panel">
+    <h2>Main Wi-Fi (whole mesh)</h2>
+    <div class="warnbox">The main SSID is also the mesh backhaul: the slaves connect to the master through it.
+      It is only changed on the <b>master</b>; the mesh has to carry the new name/password to the slaves.
+      All devices will reconnect. If a slave doesn't follow within a few minutes it has lost its uplink
+      (restart it, or re-pair it with WPS).</div>
+    <div id="m-cur" class="muted" style="margin-bottom:10px">Current (master): loading…</div>
+    <div class="bandrow"><span class="bn">5 GHz</span>
+      <label>SSID <input type="text" id="m0-ssid" maxlength="32"></label>
+      <label>Password <input type="password" id="m0-key" maxlength="63" placeholder="unchanged if empty"></label>
+      <label>Security <select id="m0-method"></select></label>
+    </div>
+    <div class="bandrow" id="m1-row"><span class="bn">2.4 GHz</span>
+      <label>SSID <input type="text" id="m1-ssid" maxlength="32"></label>
+      <label>Password <input type="password" id="m1-key" maxlength="63" placeholder="unchanged if empty"></label>
+      <label>Security <select id="m1-method"></select></label>
+    </div>
+    <label class="chk"><input type="checkbox" id="m-same"> Same name, password and security on both bands</label>
+    <div class="actions"><button class="primary" id="m-apply">Change main Wi-Fi on master &amp; check sync</button></div>
+    <div class="results mono" id="m-res"></div>
+    <table class="synct" id="m-sync"></table>
+  </section>
+
+  <section class="panel">
+    <h2>Extra SSIDs (identical on all APs)</h2>
+    <div class="muted" style="margin-bottom:10px">Each slot is one network with the same name, password and settings on every AP.
+      Saving writes the master first, then the same values to every other AP.</div>
+    <div style="overflow-x:auto"><table class="xtable">
+      <thead><tr><th>Slot</th><th>5 GHz</th><th>2.4 GHz</th><th>SSID</th><th>Password</th><th>Security</th><th>Isolation</th><th>Hidden</th><th>On the APs</th><th></th></tr></thead>
+      <tbody id="x-body"><tr><td colspan="10" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+    <div class="actions" style="align-items:center">
+      <button id="x-sync">Make all APs match master</button>
+      <label class="chk" style="padding:0"><input type="checkbox" id="x-enforce"> Keep all APs in sync automatically, every</label>
+      <input type="number" id="x-interval" min="1" max="1440" style="width:70px"> <span class="muted">min</span>
+      <span class="muted" id="x-enf-state" style="font-size:12px"></span>
+    </div>
+    <div class="results mono" id="x-res"></div>
+  </section>
+
+  <div class="grid" id="aps"></div>
+</div>
+<div id="tab-clients" hidden>
+  <section class="panel">
+    <div class="row" style="align-items:center;margin-bottom:10px">
+      <h2 style="margin:0">Connected clients</h2><span class="sp" style="flex:1"></span>
+      <label class="chk"><input type="checkbox" id="c-mesh"> Show uplinks / mesh nodes</label>
+      <label class="chk"><input type="checkbox" id="c-auto"> Auto refresh (30 s)</label>
+      <input type="text" id="c-filter" placeholder="filter MAC / IP / SSID" style="width:200px">
+    </div>
+    <div class="apstat" id="c-stat"></div>
+    <div style="overflow-x:auto"><table class="ctable">
+      <thead><tr><th>AP</th><th>Band</th><th>Iface</th><th>SSID</th><th>MAC</th><th>IP</th><th>Name</th><th>RSSI</th><th>Tx / Rx Mbps</th><th>BW</th><th>Connected</th><th>Idle</th><th>Traffic ↓/↑</th><th></th></tr></thead>
+      <tbody id="c-body"><tr><td colspan="14" class="muted">Loading…</td></tr></tbody>
+    </table></div>
+    <details><summary>Raw data per AP</summary><pre id="c-raw" class="mono"></pre></details>
+  </section>
+</div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let CFG = null;
+
+async function api(method, url, body) {
+  const r = await fetch(url, {method, headers: body || method !== "GET" ? {"Content-Type": "application/json"} : {}, body: body ? JSON.stringify(body) : undefined});
+  if (r.status === 401 && url !== "/api/login") { location.href = "/login"; throw new Error("login required"); }
+  let data; try { data = await r.json(); } catch { data = {error: "HTTP " + r.status}; }
+  if (!r.ok && !data.error) data.error = "HTTP " + r.status;
+  return data;
+}
+
+function findName(obj, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 4) return null;
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "string" && /^(friendly[-_]?name|device[-_]?name|alias|name)$/i.test(k) && v) return v;
+  }
+  for (const v of Object.values(obj)) { const n = findName(v, depth + 1); if (n) return n; }
+  return null;
+}
+
+function card(host) {
+  const id = host.replace(/[^a-z0-9]/gi, "_");
+  return `<section class="panel" id="ap-${id}">
+    <div class="card-head"><span class="dot wait"></span><span class="host">${esc(host)}</span><span class="name"></span><span class="role" hidden></span></div>
+    <div class="body muted">Loading…</div>
+    <div class="actions">
+      <button data-act="reload">Reload</button>
+      <button data-act="restart" class="danger">Restart</button>
+      ${CFG.ssh_hosts.includes(host) ? '<button data-act="diag">Status (SSH)</button>' : '<span class="muted" style="align-self:center">no SSH</span>'}
+      <input type="text" class="mono rawpath" value="api/mesh" style="width:220px">
+      <button data-act="raw">GET</button>
+    </div>
+    <pre class="out" hidden></pre>
+  </section>`;
+}
+
+function mainRows(s) {
+  if (!s.main) return `<tr><td colspan="8" class="err">main SSID: ${esc(s.main_error || "not available")}</td></tr>`;
+  return [0, 1].map(r => { const w = s.main[r], on = w.status === "enable";
+    return `<tr class="mainrow" data-r="${r}" data-s="0"><td class="mono">wl${r}.1<span class="maintag">main</span></td><td>${CFG.bands[r]}</td>
+      <td><span class="badge ${on ? "on" : ""}">${on ? "on" : "off"}</span></td><td>${esc(w.ssid)}</td><td>${esc(w.encryption?.method)}</td>
+      <td class="keycell mono" title="click to show" data-key="${esc(w.encryption?.key)}">••••••</td><td></td><td></td></tr>`; }).join("");
+}
+function slotRows(host, s) {
+  return mainRows(s) + s.slots.map(x => {
+    const w = x.wlan, on = w.status === "enable";
+    return `<tr data-r="${x.radio}" data-s="${x.slot}">
+      <td class="mono">${x.iface}</td><td>${x.band}</td>
+      <td><span class="badge ${on ? "on" : ""}">${on ? "on" : "off"}</span></td>
+      <td>${esc(w.ssid)}</td>
+      <td>${esc(w.encryption?.method)}</td>
+      <td class="keycell mono" title="click to show" data-key="${esc(w.encryption?.key)}">••••••</td>
+      <td>${w.isolate === "enable" ? "isolated" : ""}${w.hidden === "enable" ? " hidden" : ""}</td>
+      <td></td></tr>`;
+  }).join("");
+}
+
+function editRow(w) {
+  const m = CFG.methods.map(x => `<option ${x === w.encryption?.method ? "selected" : ""}>${esc(x)}</option>`).join("");
+  return `<tr class="editrow"><td colspan="8"><div class="row">
+    <label>SSID <input type="text" class="e-ssid" maxlength="32" value="${esc(w.ssid)}"></label>
+    <label>Password <input type="password" class="e-key" maxlength="63" placeholder="unchanged if empty"></label>
+    <label>Security <select class="e-method">${m}</select></label>
+    <label class="chk"><input type="checkbox" class="e-on" ${w.status === "enable" ? "checked" : ""}> Enabled</label>
+    <label class="chk"><input type="checkbox" class="e-iso" ${w.isolate === "enable" ? "checked" : ""}> Isolation</label>
+    <label class="chk"><input type="checkbox" class="e-hid" ${w.hidden === "enable" ? "checked" : ""}> Hidden</label>
+    <button class="primary" data-act="save">Save</button><button data-act="cancel">Cancel</button>
+  </div><div class="e-res mono"></div></td></tr>`;
+}
+
+async function loadAP(host) {
+  const el = document.getElementById("ap-" + host.replace(/[^a-z0-9]/gi, "_"));
+  const dot = el.querySelector(".dot"), body = el.querySelector(".body");
+  dot.className = "dot wait";
+  const s = await api("GET", `/api/ap/${host}/summary`);
+  el._summary = s; SUMS[host] = s;
+  if (!s.ok) { el.querySelector(".host").style.cssText = el.querySelector(".name").textContent ? "" : "color:var(--text);font-weight:650;font-size:15px"; dot.className = "dot bad"; body.innerHTML = `<span class="err">${esc(s.error)}</span>`; return; }
+  dot.className = "dot ok";
+  el.querySelector(".name").textContent = s.name || findName(s.extra?.mesh) || findName(s.extra?.device) || "";
+  el.querySelector(".host").style.cssText = el.querySelector(".name").textContent ? "" : "color:var(--text);font-weight:650;font-size:15px";
+  SUMS[host] = s;
+  body.className = "body";
+  body.innerHTML = `<table><thead><tr><th>Iface</th><th>Band</th><th>State</th><th>SSID</th><th>Security</th><th>Key</th><th></th><th></th></tr></thead>
+    <tbody>${slotRows(host, s)}</tbody></table>`;
+  updateMaster(); markDiffs(); fillMain(host);
+  if (CFG.hosts.every(h => SUMS[h]) && !NAMES_DONE) { NAMES_DONE = true; loadExtra(); }
+}
+let NAMES_DONE = false;
+
+let MAIN_FILLED = false;
+function fillMain(fromHost) {
+  const m = SUMS[masterHost()];
+  if (!m) { $("#m-cur").textContent = "Current (master): choose the master above / wait for it to load"; return; }
+  if (!m.main) { $("#m-cur").innerHTML = `<span class="err">Master main SSID not readable: ${esc(m.main_error || "")}</span>`; return; }
+  $("#m-cur").textContent = `Current (master ${apName(masterHost()) ? apName(masterHost()) + " – " : ""}${masterHost()}): 5 GHz "${m.main[0].ssid}" (${m.main[0].encryption?.method}) · 2.4 GHz "${m.main[1].ssid}" (${m.main[1].encryption?.method})`;
+  if (MAIN_FILLED || (fromHost && fromHost !== masterHost())) return;   // only (re)fill from fresh master data
+  MAIN_FILLED = true;
+  for (const r of [0, 1]) { $(`#m${r}-ssid`).value = m.main[r].ssid || ""; $(`#m${r}-method`).value = m.main[r].encryption?.method || CFG.main_methods[0]; }
+  $("#m-same").checked = m.main[0].ssid === m.main[1].ssid && m.main[0].encryption?.method === m.main[1].encryption?.method;
+  $("#m1-row").hidden = $("#m-same").checked;
+}
+
+const SUMS = {};
+function masterHost() { return $("#a-master").value; }
+function updateMaster() {
+  const sel = $("#a-master"), saved = localStorage.getItem("kaonMaster");
+  const detected = CFG.hosts.find(h => SUMS[h]?.role === "master");
+  const want = CFG.master_host || sel.value || SETTINGS.master || saved || detected || "";
+  sel.innerHTML = '<option value="">– choose –</option>' + CFG.hosts.map(h =>
+    `<option value="${esc(h)}" ${h === want ? "selected" : ""}>${SUMS[h]?.name ? esc(SUMS[h].name) + " – " : ""}${esc(h)}${h === detected ? " (master by mode)" : ""}${SUMS[h]?.role === "slave" ? " (slave)" : ""}</option>`).join("");
+  sel.disabled = !!CFG.master_host;
+  for (const h of CFG.hosts) {
+    const b = document.querySelector(`#ap-${h.replace(/[^a-z0-9]/gi, "_")} .role`);
+    if (!b) continue;
+    const r = h === masterHost() ? "master" : SUMS[h]?.role === "slave" || masterHost() ? "slave" : "";
+    const mode = SUMS[h]?.mesh_mode;
+    b.hidden = !r && !mode;
+    b.textContent = r ? (r === "master" ? "Master" : "Slave") : "mode: " + mode;
+    b.title = mode != null ? `api/mesh mode = ${mode}` : "mesh mode not reported";
+    b.className = "role " + r;
+  }
+}
+function markDiffs() {
+  const m = SUMS[masterHost()];
+  for (const h of CFG.hosts) {
+    const el = document.getElementById("ap-" + h.replace(/[^a-z0-9]/gi, "_"));
+    el.querySelectorAll("tbody tr[data-r]").forEach(tr => {
+      tr.querySelectorAll("td").forEach(td => { td.classList.remove("diff"); td.removeAttribute("title"); });
+      if (!m || h === masterHost() || !SUMS[h]?.slots) return;
+      const pick = S => tr.dataset.s === "0" ? S.main?.[tr.dataset.r] : S.slots?.find(x => x.radio == tr.dataset.r && x.slot == tr.dataset.s)?.wlan;
+      const mine = pick(SUMS[h]), ref = pick(m);
+      if (!mine || !ref) return;
+      const cmp = [[2, w => w.status], [3, w => w.ssid], [4, w => w.encryption?.method], [5, w => w.encryption?.key], [6, w => (w.isolate || "") + (w.hidden || "")]];
+      for (const [i, f] of cmp) if (f(mine) !== f(ref)) {
+        const td = tr.children[i]; td.classList.add("diff");
+        td.title = "differs from master" + (i === 5 ? "" : ": " + (f(ref) ?? ""));
+      }
+    });
+  }
+}
+
+function changesFrom(scope, cls) {
+  const q = c => scope.querySelector(cls + c);
+  const ch = { ssid: q("ssid").value.trim(), method: q("method").value,
+    status: q("on").checked ? "enable" : "disable", isolate: q("iso").checked ? "enable" : "disable",
+    hidden: q("hid").checked ? "enable" : "disable" };
+  const k = q("key").value; if (k) ch.key = k;
+  return ch;
+}
+
+function fmtResult(r) {
+  if (r.ok) return `<div class="okc">✓ ${esc(r.host || "")} saved — now: ${esc(r.after?.ssid)} / ${esc(r.after?.status)} / ${esc(r.after?.encryption?.method)}</div>`;
+  const att = (r.attempts || []).map(a => `${a.method} → HTTP ${a.status} ${esc(JSON.stringify(a.response)).slice(0, 160)}`).join(" | ");
+  return `<div class="err">✗ ${esc(r.host || "")} ${esc(r.error || "not applied")} ${att}</div>`;
+}
+
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button, .keycell"); if (!b) return;
+  if (b.classList.contains("keycell")) { b.textContent = b.textContent.startsWith("•") ? b.dataset.key : "••••••"; return; }
+  const cardEl = b.closest("section[id^=ap-]");
+  const act = b.dataset.act;
+  if (!cardEl || !act) return;
+  const host = cardEl.querySelector(".host").textContent;
+  const out = cardEl.querySelector(".out");
+  if (act === "reload") return loadAP(host);
+  if (act === "restart") {
+    if (!confirm(`Restart ${host}?` + (host === masterHost() ? "\n\nThis is the mesh MASTER – all slaves lose their uplink until it is back (~2 min)." : ""))) return;
+    return restartAPs([host]);
+  }
+  if (act === "diag" || act === "raw") {
+    out.hidden = false; out.textContent = "…"; b.disabled = true;
+    if (act === "diag") { const r = await api("GET", `/api/ap/${host}/diag`); out.textContent = r.output || r.error; }
+    else { const p = cardEl.querySelector(".rawpath").value; const r = await api("GET", `/api/ap/${host}/raw?path=${encodeURIComponent(p)}`);
+           out.textContent = r.error ? r.error : `HTTP ${r.status}\n` + (typeof r.data === "string" ? r.data : JSON.stringify(r.data, null, 2)); }
+    b.disabled = false; return;
+  }
+  const tr = b.closest("tr");
+  if (act === "edit") {
+    cardEl.querySelectorAll(".editrow").forEach(e => e.remove());
+    const s = cardEl._summary.slots.find(x => x.radio == tr.dataset.r && x.slot == tr.dataset.s);
+    tr.insertAdjacentHTML("afterend", editRow(s.wlan));
+    if (masterHost() && host !== masterHost()) tr.nextElementSibling.querySelector(".e-res").insertAdjacentHTML("beforebegin",
+      '<div class="note">This AP is a mesh slave – the master may overwrite changes made here. Prefer the mesh-wide panel above.</div>');
+    tr.nextElementSibling._target = {r: tr.dataset.r, s: tr.dataset.s};
+    return;
+  }
+  if (act === "cancel") return tr.remove();
+  if (act === "save") {
+    const t = tr._target, res = tr.querySelector(".e-res");
+    b.disabled = true; res.textContent = "Saving… (the AP may take ~10 s to restart Wi-Fi)";
+    const r = await api("PUT", `/api/ap/${host}/guest/${t.r}/${t.s}`, changesFrom(tr, ".e-"));
+    res.innerHTML = fmtResult(r); b.disabled = false;
+    if (r.ok) setTimeout(() => loadAP(host), 1500);
+  }
+});
+
+let SETTINGS = {};
+const XKEY = w => w ? [w.ssid, w.encryption?.method, w.encryption?.key, w.isolate, w.hidden].join("|") : "";
+const short = h => apName(h) || h.split(".").pop();
+
+async function loadExtra() {
+  const x = await api("GET", "/api/extra");
+  const body = $("#x-body");
+  if (!x.slots) { body.innerHTML = `<tr><td colspan="10" class="err">${esc(x.error || "failed")}</td></tr>`; return; }
+  if (!x.master) { body.innerHTML = '<tr><td colspan="10" class="err">Choose the mesh master at the top first.</td></tr>'; return; }
+  const methods = CFG.methods.map(m => `<option>${esc(m)}</option>`).join("");
+  body.innerHTML = [1, 2].map(sl => {
+    const w0 = x.slots.find(z => z.radio === 0 && z.slot === sl), w1 = x.slots.find(z => z.radio === 1 && z.slot === sl);
+    const ref = w0.master || w1.master || {};
+    const bandsDiffer = w0.master && w1.master && XKEY(w0.master) !== XKEY(w1.master);
+    const issues = [];
+    for (const z of [w0, w1]) for (const [h, st] of Object.entries(z.hosts))
+      if (st !== "same") issues.push({ who: short(h), txt: `${short(h)} ${z.band}${st === "error" ? " unreachable" : st === "unknown" ? " ?" : ""}` });
+    const status = issues.length ? `<span class="err" title="${esc(issues.map(i => i.txt).join("\n"))}">⚠ differs: ${esc([...new Set(issues.map(i => i.who))].join(", "))}</span>`
+                                 : `<span class="okc">✓ identical on all ${CFG.hosts.length}</span>`;
+    return `<tr data-slot="${sl}">
+      <td class="mono">Slot ${sl}<div class="muted">wl0.${sl + 1} / wl1.${sl + 1}</div></td>
+      <td><input type="checkbox" class="x-b0" ${w0.master?.status === "enable" ? "checked" : ""}></td>
+      <td><input type="checkbox" class="x-b1" ${w1.master?.status === "enable" ? "checked" : ""}></td>
+      <td><input type="text" class="x-ssid" maxlength="32" value="${esc(ref.ssid)}">${bandsDiffer ? '<div class="sub">5 GHz and 2.4 GHz differ on the master – saving makes them identical</div>' : ""}</td>
+      <td><input type="password" class="x-key" maxlength="63" placeholder="unchanged if empty"></td>
+      <td><select class="x-method">${methods}</select></td>
+      <td><input type="checkbox" class="x-iso" ${ref.isolate === "enable" ? "checked" : ""}></td>
+      <td><input type="checkbox" class="x-hid" ${ref.hidden === "enable" ? "checked" : ""}></td>
+      <td>${status}</td>
+      <td><button class="primary" data-xsave="${sl}">Save to all APs</button></td></tr>`;
+  }).join("");
+  [1, 2].forEach(sl => { const ref = (x.slots.find(z => z.radio === 0 && z.slot === sl).master || x.slots.find(z => z.radio === 1 && z.slot === sl).master || {});
+    const sel = body.querySelector(`tr[data-slot="${sl}"] .x-method`); sel.value = CFG.methods.includes(ref.encryption?.method) ? ref.encryption.method : "WPA2"; });
+}
+
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-xsave]"); if (!b) return;
+  const tr = b.closest("tr"), sl = b.dataset.xsave, q = c => tr.querySelector(c);
+  const body = { ssid: q(".x-ssid").value.trim(), method: q(".x-method").value,
+    isolate: q(".x-iso").checked ? "enable" : "disable", hidden: q(".x-hid").checked ? "enable" : "disable",
+    bands: { 0: q(".x-b0").checked, 1: q(".x-b1").checked } };
+  if (q(".x-key").value) body.key = q(".x-key").value;
+  if (!body.ssid) { $("#x-res").innerHTML = '<div class="err">SSID is required</div>'; return; }
+  const on = [body.bands[0] && "5 GHz", body.bands[1] && "2.4 GHz"].filter(Boolean).join(" + ") || "OFF on both bands";
+  if (!confirm(`Write slot ${sl} to ALL ${CFG.hosts.length} APs?\n\nSSID "${body.ssid}" – ${on}\nEach AP restarts its Wi-Fi for a few seconds.`)) return;
+  b.disabled = true; $("#x-res").innerHTML = `Writing slot ${sl}: master first, then all other APs…`;
+  const r = await api("PUT", `/api/extra/${sl}`, body);
+  $("#x-res").innerHTML = (r.bands || []).map(o => `<div class="muted">${o.band} – ${o.iface}</div>` + o.results.map(fmtResult).join("")).join("")
+    + (r.ok ? '<div class="okc">Done – all APs written.</div>' : `<div class="err">${esc(r.error || "Some APs failed – see above. 'Make all APs match master' retries them.")}</div>`);
+  b.disabled = false; loadExtra(); CFG.hosts.forEach(loadAP);
+});
+
+$("#x-sync").onclick = async () => {
+  $("#x-sync").disabled = true; $("#x-res").innerHTML = "Comparing every AP with the master and fixing differences…";
+  const r = await api("POST", "/api/extra/sync", {});
+  $("#x-res").innerHTML = r.error ? `<div class="err">${esc(r.error)}</div>` :
+    `<div class="${r.ok ? "okc" : "err"}">Checked ${r.checked} slot(s) on the other APs. ${r.fixed.length ? "Fixed: " + esc(r.fixed.join(", ")) : "Nothing to fix."}</div>` +
+    r.errors.map(e => `<div class="err">✗ ${esc(e)}</div>`).join("");
+  $("#x-sync").disabled = false; loadExtra(); CFG.hosts.forEach(loadAP);
+};
+
+function showEnforce() {
+  $("#x-enforce").checked = !!SETTINGS.enforce; $("#x-interval").value = SETTINGS.interval_min || 10;
+  const st = SETTINGS.enforce_state || {}, lr = st.last_result;
+  $("#x-enf-state").textContent = !SETTINGS.enforce ? "" : st.last_run
+    ? `last run ${st.last_run}: ${lr?.error ? "error – " + lr.error : (lr?.fixed?.length ? "fixed " + lr.fixed.join(", ") : "all identical") + (lr?.errors?.length ? `, ${lr.errors.length} error(s)` : "")}`
+    : "first run within a minute";
+  if (SETTINGS.warning) $("#x-enf-state").textContent += " · " + SETTINGS.warning;
+}
+async function saveEnforce() {
+  SETTINGS = { ...SETTINGS, ...(await api("PUT", "/api/settings", { enforce: $("#x-enforce").checked, interval_min: Number($("#x-interval").value) || 10 })) };
+  showEnforce();
+}
+$("#x-enforce").onchange = saveEnforce;
+$("#x-interval").onchange = saveEnforce;
+setInterval(async () => { if (SETTINGS.enforce) { SETTINGS = await api("GET", "/api/settings"); showEnforce(); } }, 60000);
+
+const MAIN_KEY = w => [w.ssid, w.encryption?.method, w.encryption?.key].join("|");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+$("#m-same").onchange = e => { $("#m1-row").hidden = e.target.checked; };
+
+$("#m-apply").onclick = async () => {
+  const master = masterHost(), res = $("#m-res"), m = SUMS[master];
+  if (!master || !m?.main) { res.innerHTML = '<div class="err">Master not selected or its main SSID could not be read.</div>'; return; }
+  const band = r => ({ ssid: $(`#m${r}-ssid`).value.trim(), method: $(`#m${r}-method`).value, ...($(`#m${r}-key`).value ? { key: $(`#m${r}-key`).value } : {}) });
+  const b0 = band(0), b1 = $("#m-same").checked ? { ...b0 } : band(1);
+  if (!b0.ssid || !b1.ssid) { res.innerHTML = '<div class="err">SSID is required</div>'; return; }
+  const want = { 0: { ...m.main[0], ssid: b0.ssid, encryption: { ...m.main[0].encryption, method: b0.method, key: b0.key || m.main[0].encryption?.key } },
+                 1: { ...m.main[1], ssid: b1.ssid, encryption: { ...m.main[1].encryption, method: b1.method, key: b1.key || m.main[1].encryption?.key } } };
+  if (MAIN_KEY(want[0]) === MAIN_KEY(m.main[0]) && MAIN_KEY(want[1]) === MAIN_KEY(m.main[1])) { res.innerHTML = '<div class="muted">Nothing changed.</div>'; return; }
+  if (!confirm(`Change the MAIN Wi-Fi of the whole mesh on master ${master}?\n\n5 GHz: "${b0.ssid}" (${b0.method})\n2.4 GHz: "${b1.ssid}" (${b1.method})\n\nAll devices will reconnect. Slaves must follow through the mesh.`)) return;
+  $("#m-apply").disabled = true; $("#m-sync").innerHTML = "";
+  res.innerHTML = `Writing to master ${esc(master)}…`;
+  const r = await api("PUT", `/api/ap/${master}/main`, { 0: b0, 1: b1 });
+  res.innerHTML = r.ok ? `<div class="okc">✓ master accepted (HTTP ${r.status}). The AP restarts Wi-Fi – waiting 25 s…</div>`
+                       : `<div class="err">✗ ${esc(r.error || "HTTP " + r.status)} ${esc(JSON.stringify(r.response || "")).slice(0, 200)}</div>`;
+  if (!r.ok) { $("#m-apply").disabled = false; return; }
+  await sleep(25000);
+  const ref = { 0: MAIN_KEY(want[0]), 1: MAIN_KEY(want[1]) }, t0 = Date.now(), state = {};
+  const draw = () => { $("#m-sync").innerHTML = `<tr><th>AP</th><th>5 GHz main</th><th>2.4 GHz main</th></tr>` + CFG.hosts.map(h =>
+    `<tr><td>${apLabel(h)}${h === master ? ' <span class="role master">Master</span>' : ""}</td>${[0, 1].map(b => { const st = state[h + "|" + b];
+      return `<td>${!st ? '<span class="muted">waiting…</span>' : st.ok ? `<span class="okc">✓ (${st.t}s)</span>` : `<span class="muted">${esc(st.msg || "not yet")}</span>`}</td>`; }).join("")}</tr>`).join(""); };
+  draw();
+  while (Date.now() - t0 < 240000) {
+    await Promise.all(CFG.hosts.map(async h => {
+      if (state[h + "|0"]?.ok && state[h + "|1"]?.ok) return;
+      const g = await api("GET", `/api/ap/${h}/main`).catch(() => ({ ok: false, error: "no answer" }));
+      for (const b of [0, 1]) state[h + "|" + b] = g.ok ? { ok: MAIN_KEY(g.main[b]) === ref[b], t: Math.round((Date.now() - t0) / 1000) + 25, msg: g.ok ? `still "${g.main[b].ssid}"` : "" }
+                                                          : { ok: false, msg: "unreachable (reconnecting?)" };
+    }));
+    draw();
+    if (CFG.hosts.every(h => state[h + "|0"]?.ok && state[h + "|1"]?.ok)) break;
+    await sleep(10000);
+  }
+  const bad = CFG.hosts.filter(h => !(state[h + "|0"]?.ok && state[h + "|1"]?.ok));
+  res.innerHTML += bad.length ? `<div class="err">Not (yet) on the new main Wi-Fi: ${bad.map(esc).join(", ")}. Give them a few more minutes; if they stay offline, restart them or re-pair with WPS.</div>`
+                              : '<div class="okc">All APs use the new main Wi-Fi.</div>';
+  MAIN_FILLED = false; $("#m0-key").value = $("#m1-key").value = "";
+  CFG.hosts.forEach(loadAP);
+  $("#m-apply").disabled = false;
+};
+
+async function restartAPs(hosts) {
+  // slaves first, master last, so the slaves don't hammer a rebooting master
+  const order = [...hosts.filter(h => h !== masterHost()), ...hosts.filter(h => h === masterHost())];
+  for (const h of order) {
+    const el = document.getElementById("ap-" + h.replace(/[^a-z0-9]/gi, "_"));
+    el.querySelector(".dot").className = "dot wait";
+    el.querySelector(".body").innerHTML = '<span class="muted">Restart requested…</span>';
+    const r = await api("POST", `/api/ap/${h}/reboot`, {});
+    el.querySelector(".body").innerHTML = r.ok ? '<span class="muted">Restarting – waiting for it to come back…</span>'
+                                               : `<span class="err">Restart failed: ${esc(r.error || "HTTP " + r.status)}</span>`;
+    if (r.ok) waitBack(h, el);
+    if (h !== order[order.length - 1]) await sleep(3000);
+  }
+}
+async function waitBack(h, el) {
+  const t0 = Date.now();
+  await sleep(40000);
+  while (Date.now() - t0 < 300000) {
+    const s = await api("GET", `/api/ap/${h}/summary`).catch(() => ({}));
+    if (s.ok) { await loadAP(h); el.querySelector(".body").insertAdjacentHTML("afterbegin", `<div class="okc" style="margin-bottom:6px">Back online after ${Math.round((Date.now() - t0) / 1000)} s</div>`); return; }
+    el.querySelector(".body").innerHTML = `<span class="muted">Restarting… ${Math.round((Date.now() - t0) / 1000)} s</span>`;
+    await sleep(10000);
+  }
+  el.querySelector(".dot").className = "dot bad";
+  el.querySelector(".body").innerHTML = '<span class="err">Not back after 5 minutes.</span>';
+}
+$("#restart-all").onclick = () => {
+  if (confirm(`Restart ALL ${CFG.hosts.length} APs?\n\nWi-Fi will be down for about 2 minutes. Slaves restart first, the master last.`)) restartAPs(CFG.hosts);
+};
+
+let TAB = "ssids", CLIENTS = {}, AUTO = null;
+document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
+  TAB = b.dataset.tab;
+  document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("active", x === b));
+  $("#tab-ssids").hidden = TAB !== "ssids"; $("#tab-clients").hidden = TAB !== "clients";
+  if (TAB === "clients" && !Object.keys(CLIENTS).length) loadClients();
+});
+$("#refresh").onclick = () => { if (TAB === "clients") return loadClients(); CFG.hosts.forEach(loadAP); loadExtra(); };
+
+const dur = s => s == null ? "" : s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m" : Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h";
+const bytes = b => b == null ? "" : b < 1e6 ? (b / 1e3).toFixed(0) + " kB" : b < 1e9 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e9).toFixed(2) + " GB";
+const isKaon = m => /^[0-9a-f]{2}:3a:ef:/i.test(m || "");
+function apName(host) { return SUMS[host]?.name || document.getElementById("ap-" + host.replace(/[^a-z0-9]/gi, "_"))?.querySelector(".name")?.textContent || ""; }
+function apLabel(host) { const n = apName(host); return n ? `${esc(n)} <span class="muted">(${esc(host.split(".").pop())})</span>` : esc(host); }
+
+function renderClients() {
+  const showMesh = $("#c-mesh").checked, f = $("#c-filter").value.trim().toLowerCase();
+  let rows = [], stat = [], raw = {};
+  for (const host of CFG.hosts) {
+    const r = CLIENTS[host];
+    if (!r) { stat.push(`<span><span class="dot wait" style="display:inline-block"></span> ${esc(host)} loading…</span>`); continue; }
+    raw[host] = r;
+    const n = (r.clients || []).filter(c => c.role === "client" && !isKaon(c.mac)).length;
+    stat.push(`<span><span class="dot ${r.source ? "ok" : "bad"}" style="display:inline-block"></span> ${apLabel(host)}: ${r.source ? n + " clients via " + r.source : '<span class="err">no data</span>'}${r.errors?.length ? ' <span class="err" title="' + esc(r.errors.join("\n")) + '">⚠</span>' : ""}</span>`);
+    for (const c of r.clients || []) rows.push({...c, host});
+  }
+  rows = rows.filter(c => showMesh || (c.role === "client" && !isKaon(c.mac)));
+  if (f) rows = rows.filter(c => [c.mac, c.ip, c.ssid, c.name, c.host, c.iface].some(v => String(v || "").toLowerCase().includes(f)));
+  rows.sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999));
+  $("#c-stat").innerHTML = stat.join("");
+  $("#c-body").innerHTML = rows.length ? rows.map(c => {
+    const q = c.rssi == null ? "" : c.rssi >= -60 ? "g" : c.rssi >= -72 ? "m" : "b";
+    const tag = c.role === "uplink" ? '<span class="tag">uplink</span>' : isKaon(c.mac) ? '<span class="tag">mesh node</span>' : "";
+    return `<tr><td>${apLabel(c.host)}</td><td>${esc(c.band)}</td><td class="mono">${esc(c.iface)}</td><td>${esc(c.ssid ?? "")}</td>
+      <td class="mono">${esc(c.mac)}</td><td class="mono">${esc(c.ip ?? "")}</td><td>${esc(c.name ?? "")}</td>
+      <td class="rssi ${q}">${c.rssi ?? ""}</td><td>${c.tx_rate_mbps ?? ""}${c.rx_rate_mbps != null ? " / " + c.rx_rate_mbps : ""}</td>
+      <td>${c.bw_mhz ? c.bw_mhz + " MHz" : ""}</td><td>${dur(c.connected_s)}</td><td>${dur(c.idle_s)}</td>
+      <td>${c.tx_bytes != null || c.rx_bytes != null ? bytes(c.tx_bytes) + " / " + bytes(c.rx_bytes) : ""}</td><td>${tag}</td></tr>`;
+  }).join("") : `<tr><td colspan="14" class="muted">No clients${Object.keys(CLIENTS).length < CFG.hosts.length ? " yet" : ""}.</td></tr>`;
+  $("#c-raw").textContent = JSON.stringify(raw, null, 2);
+}
+
+function loadClients() {
+  renderClients();
+  CFG.hosts.forEach(async h => { CLIENTS[h] = await api("GET", `/api/ap/${h}/clients`); renderClients(); });
+}
+$("#c-mesh").onchange = renderClients;
+$("#c-filter").oninput = renderClients;
+$("#c-auto").onchange = e => { clearInterval(AUTO); if (e.target.checked) AUTO = setInterval(() => TAB === "clients" && loadClients(), 30000); };
+
+(async () => {
+  CFG = await api("GET", "/api/config");
+  for (const r of [0, 1]) $(`#m${r}-method`).innerHTML = CFG.main_methods.map(m => `<option>${esc(m)}</option>`).join("");
+  if (CFG.login) { $("#who").textContent = CFG.user; $("#logout").hidden = false; }
+  $("#logout").onclick = async () => { await api("POST", "/api/logout", {}); location.href = "/login"; };
+  $("#meta").textContent = `v${CFG.version} · ${CFG.hosts.length} APs · SSH on ${CFG.ssh_hosts.length}${CFG.password_set ? "" : " · AP_PASSWORD not set!"}`;
+  SETTINGS = await api("GET", "/api/settings"); showEnforce();
+  $("#aps").innerHTML = CFG.hosts.map(card).join("");
+  updateMaster();
+  $("#a-master").onchange = async e => {
+    localStorage.setItem("kaonMaster", e.target.value);
+    SETTINGS = { ...SETTINGS, ...(await api("PUT", "/api/settings", { master: e.target.value })) };
+    updateMaster(); markDiffs(); MAIN_FILLED = false; fillMain(); loadExtra();
+  };
+  CFG.hosts.forEach(loadAP);
+  setTimeout(loadExtra, 1500);   // after the first summaries so a detected master is known
+})();
+</script>
+</body>
+</html>

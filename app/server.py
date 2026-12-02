@@ -46,7 +46,7 @@ UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
-VERSION = "9"
+VERSION = "10"
 COOKIE = "km_session"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -434,7 +434,7 @@ def extra_job(sl, base, bands):
             return False
         job.add(f"master is {m}; only the master is written, the mesh updates the slaves")
         targets = {}
-        for r in (0, 1):
+        for r in sorted(int(k) for k in bands):
             ch = dict(base, status="enable" if bands.get(str(r)) else "disable")
             res = master_write(job, f"{BANDS[r]} {iface_name(r, sl)}", lambda r=r, ch=ch: APS[m].set_guest(r, sl, ch))
             if not res:
@@ -448,7 +448,7 @@ def extra_job(sl, base, bands):
     return fn
 
 
-def disable_job(sl):
+def disable_job(sl, radios=(0, 1)):
     def fn(job):
         m = master()
         if not m:
@@ -456,7 +456,7 @@ def disable_job(sl):
             return False
         job.add(f"master is {m}; only the master is written, the mesh updates the slaves")
         changed = []
-        for r in (0, 1):
+        for r in radios:
             label = f"{BANDS[r]} {iface_name(r, sl)}"
             try:
                 cur = APS[m].get_guest(r, sl)
@@ -470,7 +470,7 @@ def disable_job(sl):
                 return False
             changed.append(r)
         ok = True
-        for r in (0, 1):     # check both bands, also ones that were already off on the master
+        for r in radios:     # check the slaves, also for bands that were already off on the master
             ok &= wait_slaves(job, m, lambda w: w.get("status") != "enable",
                               lambda h, r=r: APS[h].get_guest(r, sl), f"{BANDS[r]} {iface_name(r, sl)} off")
         return ok
@@ -794,6 +794,26 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and len(p) == 3 and p[:2] == ["api", "jobs"]:
                 job = JOBS.get(CURRENT_JOB["id"]) if p[2] == "current" else JOBS.get(p[2])
                 return self._send(200, job.view()) if job else self._send(404, {"error": "no such job"})
+            # /api/extra/<radio>/<slot>           PUT  body: status, ssid, key, method, isolate, hidden  (one band)
+            # /api/extra/<radio>/<slot>/disable  POST                                                 (one band)
+            if len(p) in (4, 5) and p[:2] == ["api", "extra"] and p[2].isdigit() and p[3].isdigit():
+                r, sl = int(p[2]), int(p[3])
+                if (r, sl) not in GUEST_SLOTS:
+                    return self._send(400, {"error": "bad slot"})
+                if method == "POST" and len(p) == 5 and p[4] == "disable":
+                    job = start_job(f"disable {BANDS[r]} {iface_name(r, sl)}", disable_job(sl, (r,)))
+                    return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
+                if method == "PUT" and len(p) == 4:
+                    b = self._body()
+                    base = clean_changes(b)
+                    enabled = base.pop("status", "enable") == "enable"
+                    if not base.get("key"):
+                        base.pop("key", None)    # keep the master's current password
+                    errs = validate(base)
+                    if errs:
+                        return self._send(400, {"ok": False, "error": "; ".join(errs)})
+                    job = start_job(f"{BANDS[r]} {iface_name(r, sl)}", extra_job(sl, base, {str(r): enabled}))
+                    return self._send(200, {"job": job.id}) if job else self._send(409, {"error": "another change is still running"})
             # /api/extra/<slot>/disable  -> switch the slot off on both bands (master only)
             if method == "POST" and len(p) == 4 and p[:2] == ["api", "extra"] and p[3] == "disable":
                 sl = int(p[2])

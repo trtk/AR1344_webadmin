@@ -244,6 +244,22 @@ class TestIntegration(unittest.TestCase):
                 self.assertEqual(g["wlan"]["status"], "disable", (h, r))
                 self.assertEqual(g["wlan"]["ssid"], "HomeIoT")        # name kept
 
+    def test_046_single_band(self):
+        o = self.opener()
+        time.sleep(2.5)
+        j = self.run_job(o, "PUT", "/api/extra/1/1", {"status": "enable", "ssid": "Only24", "key": "only24pass",
+                                                       "method": "WPA2", "isolate": "enable", "hidden": "disable"})
+        self.assertTrue(j["ok"], j["log"])
+        st, g24 = self.call(o, "GET", f"/api/ap/{self.hosts[2]}/guest/1/1")
+        st, g5 = self.call(o, "GET", f"/api/ap/{self.hosts[2]}/guest/0/1")
+        self.assertEqual((g24["wlan"]["ssid"], g24["wlan"]["status"], g24["wlan"]["isolate"]), ("Only24", "enable", "enable"))
+        self.assertNotEqual(g5["wlan"]["ssid"], "Only24")                 # 5 GHz untouched
+        time.sleep(2.5)
+        j = self.run_job(o, "POST", "/api/extra/1/1/disable", {})
+        self.assertTrue(j["ok"], j["log"])
+        st, g24 = self.call(o, "GET", f"/api/ap/{self.hosts[1]}/guest/1/1")
+        self.assertEqual((g24["wlan"]["status"], g24["wlan"]["ssid"]), ("disable", "Only24"))
+
     def test_05_main_ssid_via_master(self):
         o = self.opener()
         time.sleep(2.5)

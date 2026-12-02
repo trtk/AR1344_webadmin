@@ -76,7 +76,8 @@
   .bandrow .bn { width: 70px; padding-bottom: 7px; font-weight: 600; }
   button.danger { color: var(--bad); }
   .xtable td, .xtable th { white-space: nowrap; }
-  .xtable input[type=text], .xtable input[type=password] { width: 130px; }
+  .xtable input[type=text] { width: 190px; }
+  .xtable input[type=password] { width: 130px; }
   .xtable td, .xtable th { padding-left: 4px; padding-right: 4px; }
   .xtable .sub { font-size: 11px; color: var(--warn); white-space: normal; }
   details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 8px; }
@@ -125,11 +126,11 @@
 
   <section class="panel">
     <h2>Extra SSIDs (identical on all APs)</h2>
-    <div class="muted" style="margin-bottom:10px">Each slot is one network with the same name, password and settings on every AP.
+    <div class="muted" style="margin-bottom:10px">Each line is one network on one band, with the same name, password and settings on every AP.
       Saving writes the <b>master only</b>; the mesh then updates the other APs (a few minutes). One change at a time.</div>
     <div style="overflow-x:auto"><table class="xtable">
-      <thead><tr><th>Slot</th><th>State</th><th>5 GHz</th><th>2.4 GHz</th><th>SSID</th><th>Password</th><th>Security</th><th>Isolation</th><th>Hidden</th><th>On the APs</th><th></th></tr></thead>
-      <tbody id="x-body"><tr><td colspan="11" class="muted">Loading…</td></tr></tbody>
+      <thead><tr><th>Band</th><th>Slot</th><th>Enabled</th><th>SSID</th><th>Password</th><th>Security</th><th>Isolation</th><th>Hidden</th><th>On the APs</th><th></th></tr></thead>
+      <tbody id="x-body"><tr><td colspan="10" class="muted">Loading…</td></tr></tbody>
     </table></div>
     <div class="actions" style="align-items:center">
       <button id="x-sync" title="Compare every AP with the master; if one differs, re-send the master's settings so the mesh updates it">Check &amp; re-sync via master</button>
@@ -368,34 +369,31 @@ async function loadExtra() {
   if (!x.slots) { body.innerHTML = `<tr><td colspan="11" class="err">${esc(x.error || "failed")}</td></tr>`; return; }
   if (!x.master) { body.innerHTML = '<tr><td colspan="11" class="err">Choose the mesh master at the top first.</td></tr>'; return; }
   const methods = CFG.methods.map(m => `<option>${esc(m)}</option>`).join("");
-  body.innerHTML = [1, 2].map(sl => {
-    const w0 = x.slots.find(z => z.radio === 0 && z.slot === sl), w1 = x.slots.find(z => z.radio === 1 && z.slot === sl);
-    const ref = w0.master || w1.master || {};
-    const bandsDiffer = w0.master && w1.master && XKEY(w0.master) !== XKEY(w1.master);
-    const issues = [];
-    for (const z of [w0, w1]) for (const [h, st] of Object.entries(z.hosts))
-      if (st !== "same") issues.push({ who: short(h), txt: `${short(h)} ${z.band}${st === "error" ? " unreachable" : st === "unknown" ? " ?" : ""}` });
-    const status = issues.length ? `<span class="err" title="${esc(issues.map(i => i.txt).join("\n"))}">⚠ differs: ${esc([...new Set(issues.map(i => i.who))].join(", "))}</span>`
+  const order = [[0, 1], [0, 2], [1, 1], [1, 2]];          // 5 GHz slots, then 2.4 GHz slots
+  body.innerHTML = order.map(([r, sl], i) => {
+    const z = x.slots.find(q => q.radio === r && q.slot === sl), w = z.master || {}, on = w.status === "enable";
+    const issues = Object.entries(z.hosts).filter(([, st]) => st !== "same")
+      .map(([h, st]) => `${short(h)}${st === "error" ? " (unreachable)" : st === "unknown" ? " (?)" : ""}`);
+    const status = issues.length ? `<span class="err" title="${esc(issues.join("\n"))}">⚠ differs: ${esc(issues.join(", "))}</span>`
                                  : `<span class="okc">✓ identical on all ${CFG.hosts.length}</span>`;
-    const on0 = w0.master?.status === "enable", on1 = w1.master?.status === "enable";
-    const state = on0 || on1 ? `<span class="badge on">on</span><div class="muted" style="font-size:11px">${[on0 && "5 GHz", on1 && "2.4 GHz"].filter(Boolean).join(" + ")}</div>`
-                             : '<span class="badge">off</span>';
-    return `<tr data-slot="${sl}" data-on="${on0 || on1 ? 1 : 0}">
-      <td class="mono">Slot ${sl}<div class="muted">wl0.${sl + 1} / wl1.${sl + 1}</div></td>
-      <td>${state}</td>
-      <td><input type="checkbox" class="x-b0" ${w0.master?.status === "enable" ? "checked" : ""}></td>
-      <td><input type="checkbox" class="x-b1" ${w1.master?.status === "enable" ? "checked" : ""}></td>
-      <td><input type="text" class="x-ssid" maxlength="32" value="${esc(ref.ssid)}">${bandsDiffer ? '<div class="sub">5 GHz and 2.4 GHz differ on the master – saving makes them identical</div>' : ""}</td>
+    const sep = i === 2 ? ' style="border-top:2px solid var(--line)"' : "";
+    return `<tr data-r="${r}" data-slot="${sl}" data-on="${on ? 1 : 0}"${sep}>
+      <td><b>${CFG.bands[r]}</b></td>
+      <td class="mono">Slot ${sl}<div class="muted">wl${r}.${sl + 1}</div></td>
+      <td><label class="chk" style="padding:0"><input type="checkbox" class="x-on" ${on ? "checked" : ""}> <span class="badge ${on ? "on" : ""}">${on ? "on" : "off"}</span></label></td>
+      <td><input type="text" class="x-ssid" maxlength="32" value="${esc(w.ssid)}"></td>
       <td><input type="password" class="x-key" maxlength="63" placeholder="(unchanged)" title="Leave empty to keep the current password"></td>
       <td><select class="x-method">${methods}</select></td>
-      <td><input type="checkbox" class="x-iso" ${ref.isolate === "enable" ? "checked" : ""}></td>
-      <td><input type="checkbox" class="x-hid" ${ref.hidden === "enable" ? "checked" : ""}></td>
+      <td><input type="checkbox" class="x-iso" ${w.isolate === "enable" ? "checked" : ""}></td>
+      <td><input type="checkbox" class="x-hid" ${w.hidden === "enable" ? "checked" : ""}></td>
       <td>${status}</td>
-      <td><div style="display:flex;gap:6px"><button class="primary" data-xsave="${sl}" ${JOB_RUNNING ? "disabled" : ""}>Save via master</button>
-        <button class="danger" data-xoff="${sl}" ${JOB_RUNNING || !(on0 || on1) ? "disabled" : ""} title="Switch this SSID off on both bands (name and password are kept)">Disable</button></div></td></tr>`;
+      <td><div style="display:flex;gap:6px"><button class="primary" data-xsave ${JOB_RUNNING ? "disabled" : ""}>Save via master</button>
+        <button class="danger" data-xoff ${JOB_RUNNING || !on ? "disabled" : ""} title="Switch this SSID off on this band (name and password are kept)">Disable</button></div></td></tr>`;
   }).join("");
-  [1, 2].forEach(sl => { const ref = (x.slots.find(z => z.radio === 0 && z.slot === sl).master || x.slots.find(z => z.radio === 1 && z.slot === sl).master || {});
-    const sel = body.querySelector(`tr[data-slot="${sl}"] .x-method`); sel.value = CFG.methods.includes(ref.encryption?.method) ? ref.encryption.method : "WPA2"; });
+  body.querySelectorAll("tr[data-r]").forEach(tr => {
+    const w = x.slots.find(q => q.radio == tr.dataset.r && q.slot == tr.dataset.slot).master || {};
+    tr.querySelector(".x-method").value = CFG.methods.includes(w.encryption?.method) ? w.encryption.method : "WPA2";
+  });
 }
 
 // ---- background jobs (mesh changes take minutes: write master, wait for grouping, check slaves)
@@ -424,27 +422,29 @@ async function followJob(id, out, after) {
   if (after) after();
 }
 
+const rowLabel = tr => `${CFG.bands[tr.dataset.r]} slot ${tr.dataset.slot} (wl${tr.dataset.r}.${Number(tr.dataset.slot) + 1})`;
+const masterLabel = () => apName(masterHost()) || masterHost();
+const afterJob = () => { loadExtra(); CFG.hosts.forEach(loadAP); };
+
 document.addEventListener("click", async ev => {
   const b = ev.target.closest("button[data-xsave]"); if (!b) return;
-  const tr = b.closest("tr"), sl = b.dataset.xsave, q = c => tr.querySelector(c);
-  const body = { ssid: q(".x-ssid").value.trim(), method: q(".x-method").value,
-    isolate: q(".x-iso").checked ? "enable" : "disable", hidden: q(".x-hid").checked ? "enable" : "disable",
-    bands: { 0: q(".x-b0").checked, 1: q(".x-b1").checked } };
+  const tr = b.closest("tr"), q = c => tr.querySelector(c);
+  const body = { status: q(".x-on").checked ? "enable" : "disable", ssid: q(".x-ssid").value.trim(), method: q(".x-method").value,
+    isolate: q(".x-iso").checked ? "enable" : "disable", hidden: q(".x-hid").checked ? "enable" : "disable" };
   if (q(".x-key").value) body.key = q(".x-key").value;
   if (!body.ssid) { $("#x-res").innerHTML = '<div class="err">SSID is required</div>'; return; }
-  const on = [body.bands[0] && "5 GHz", body.bands[1] && "2.4 GHz"].filter(Boolean).join(" + ") || "OFF on both bands";
-  if (!confirm(`Save slot ${sl} on the master (${apName(masterHost()) || masterHost()})?\n\nSSID "${body.ssid}" – ${on}\n\nThe mesh then updates the other APs; this can take a few minutes. Don't change anything else meanwhile.`)) return;
-  await runJob(api("PUT", `/api/extra/${sl}`, body), $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
+  if (!confirm(`Save ${rowLabel(tr)} on the master (${masterLabel()})?\n\nSSID "${body.ssid}" – ${body.status === "enable" ? "enabled" : "disabled"}\n\nThe mesh then updates the other APs; this can take a few minutes. Don't change anything else meanwhile.`)) return;
+  await runJob(api("PUT", `/api/extra/${tr.dataset.r}/${tr.dataset.slot}`, body), $("#x-res"), afterJob);
 });
 
 document.addEventListener("click", async ev => {
   const b = ev.target.closest("button[data-xoff]"); if (!b) return;
-  const sl = b.dataset.xoff, ssid = b.closest("tr").querySelector(".x-ssid").value;
-  if (!confirm(`Disable slot ${sl} ("${ssid}") on the whole mesh?\n\nIt is switched off on the master (${apName(masterHost()) || masterHost()}); the mesh then turns it off on the other APs. Name and password are kept.`)) return;
-  await runJob(api("POST", `/api/extra/${sl}/disable`, {}), $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
+  const tr = b.closest("tr");
+  if (!confirm(`Disable ${rowLabel(tr)} ("${tr.querySelector(".x-ssid").value}") on the whole mesh?\n\nIt is switched off on the master (${masterLabel()}); the mesh then turns it off on the other APs. Name and password are kept.`)) return;
+  await runJob(api("POST", `/api/extra/${tr.dataset.r}/${tr.dataset.slot}/disable`, {}), $("#x-res"), afterJob);
 });
 
-$("#x-sync").onclick = () => runJob(api("POST", "/api/extra/sync", {}), $("#x-res"), () => { loadExtra(); CFG.hosts.forEach(loadAP); });
+$("#x-sync").onclick = () => runJob(api("POST", "/api/extra/sync", {}), $("#x-res"), afterJob);
 
 function showEnforce() {
   $("#x-enforce").checked = !!SETTINGS.enforce; $("#x-interval").value = SETTINGS.interval_min || 10;

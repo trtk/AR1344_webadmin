@@ -14,9 +14,9 @@ A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh a
   - Change the name, password and security per band, or the same on both.
   - It's written to the master; the app then follows each slave until it picks up the new settings.
 - **Extra SSIDs, identical on every AP**
-  - The 2 free slots per band (`wlX.2`, `wlX.3`) are managed as mesh-wide networks.
+  - The 2 free slots per band (`wlX.2`, `wlX.3`) are managed as mesh-wide networks: one line per band, so 5 GHz and 2.4 GHz are set independently.
   - Saving writes the master; the app then waits until every slave has the same values.
-  - **Disable** switches a slot off on both bands, again on the master only; the name and password are kept for re-enabling.
+  - **Disable** switches that line's SSID off, again on the master only; the name and password are kept for re-enabling.
   - Each slot shows whether it's identical on all APs or which AP differs.
   - **Check & re-sync via master** and the optional periodic check compare all APs. If one differs, they re-send the master's settings, so the mesh updates it again.
 - **Clients**
@@ -64,7 +64,8 @@ The master choice and auto-sync settings are stored in `settings.json` in the `k
 - **Login:**
   1. `GET /api/auth/token` returns a challenge.
   2. `POST /api/auth/token` with `md5(user_pass_challenge)` returns a token, sent as `X-Auth-Token`, plus session cookies.
-- **Extra SSIDs:** `GET`/`PUT /api/wlans/<radio>/guests/<slot>`. Radio 0 is 5 GHz, radio 1 is 2.4 GHz; slot 1 is `wlX.2`, slot 2 is `wlX.3`.
+- **Extra SSIDs (this app):** `PUT /api/extra/<radio>/<slot>` and `POST /api/extra/<radio>/<slot>/disable` start a job; follow it with `GET /api/jobs/<id>`.
+- **Extra SSIDs (AP):** `GET`/`PUT /api/wlans/<radio>/guests/<slot>`. Radio 0 is 5 GHz, radio 1 is 2.4 GHz; slot 1 is `wlX.2`, slot 2 is `wlX.3`.
 - **Refusals:** a refused change comes back as **HTTP 201** with `{"text": "..."}`, the same way the stock UI shows its alerts. "System setting is not applied during the mesh grouping" means a previous change is still spreading; the app waits and retries.
 - **Main SSID:** `GET`/`PUT /api/wireless`, the same request body the stock page sends. Radio settings are passed through unchanged.
 - **Names and roles:** `GET /api/mesh` (`friendly`, `mode`).

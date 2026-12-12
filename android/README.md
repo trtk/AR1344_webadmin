@@ -10,7 +10,7 @@ A standalone Android app version of the web app. It needs no server: the phone t
   - **⋮ → Settings** opens it later. Saved settings take effect at once.
   - **Use these addresses** sets a fixed list instead of the automatic search. **APs on this network** shows what's on the Wi-Fi.
   - The app holds a Wi-Fi multicast lock during each search, because Android filters multicast otherwise.
-- **Updating from version 13 or older:** the settings of the former native settings screen are imported into the Settings tab on the first start, then deleted from the old place.
+- **Updating from version 13 or older (before 2.0):** the settings of the former native settings screen are imported into the Settings tab on the first start, then deleted from the old place.
 - **Settings stay on the phone.** They're kept in the app's private storage (`config.json`), with backup turned off because they include the AP password. The master choice, auto-sync, LAG and VLAN settings (`settings.json`) are stored there too.
 - **Background.** While the app is open, a notification keeps it running in the background. A mesh change that takes several minutes, or a link-aggregation test that must be confirmed, isn't cut off if you switch apps.
   - **Quit** (in the menu or the notification) stops everything.
@@ -36,7 +36,7 @@ Or run it directly:
 docker compose -f android/docker-compose.yml run --rm --build apk
 ```
 
-The APK is written to `android/dist/kaon-ap-manager-v<VERSION>.apk`. The version comes from `VERSION` in `app/server.py`.
+The APK is written to `android/dist/kaon-ap-manager-v<VERSION>.apk`. The version comes from `VERSION` in `app/server.py` (for example `kaon-ap-manager-v2.0.apk`). The Android version code is major × 10000 + minor × 100, so 2.0 installs as an update over the older single-number versions.
 
 - **First build:** takes a while, because it downloads Gradle dependencies and the Python packages. These downloads are cached in the Docker volume `android-build-cache`.
 - **Apple silicon:** the build runs as `linux/amd64`, because the Android build tools are x86-64 only.

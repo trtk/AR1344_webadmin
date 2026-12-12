@@ -4,7 +4,7 @@ services:
     container_name: kaon-manager
     restart: unless-stopped
     # All settings are made on the app's Settings page and kept in the kaon-data volume.
-    # An old .env is read only once, on the first start of version 14, to import its settings;
+    # An old .env is read only once, on the first start of version 2.0, to import its settings;
     # delete it afterwards. Without a .env the app starts with the setup page.
     env_file:
       - path: .env

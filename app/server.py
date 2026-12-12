@@ -52,7 +52,7 @@ MAIN_SETTLE = float(os.environ.get("MAIN_SETTLE", "25"))      # s the master nee
 PORT = int(os.environ.get("PORT", "8080"))
 PLATFORM = "server"             # "android": run inside the app (android_main.py)
 EMBEDDED = False                # Android: no password login; the app hands its WebView a session
-VERSION = "14"
+VERSION = "2.0"
 COOKIE = "km_session"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 

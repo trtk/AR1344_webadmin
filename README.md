@@ -56,7 +56,7 @@ Open `http://<docker-host>:8080`.
 The container uses host networking, so it can find the APs (see [AP discovery](#ap-discovery)). The header shows the running version.
 
 **Updating:** run `git pull && docker compose up -d --build`. Plain `docker compose up -d` keeps running the old image.
-- **From version 13 or older:** your `.env` is imported once, on the first start, into the Settings page, so everything keeps working, including your login. After that the `.env` isn't read any more, and you can delete it. If your `.env` had no `UI_PASSWORD`, the page asks you to create a login.
+- **From version 13 or older (before 2.0):** your `.env` is imported once, on the first start, into the Settings page, so everything keeps working, including your login. After that the `.env` isn't read any more, and you can delete it. If your `.env` had no `UI_PASSWORD`, the page asks you to create a login.
 
 ## Android app
 There's also a standalone Android app. It needs no server: the same code runs on the phone and talks to the APs directly. It finds the APs on the Wi-Fi by itself and has the same Settings tab. Build the APK in Docker with `docker compose -f android/docker-compose.yml run --rm --build apk`. See [android/README.md](android/README.md).

@@ -1,0 +1,16 @@
+# Builds the Android APK in Docker:   docker compose -f android/docker-compose.yml run --rm apk
+# Output: android/dist/kaon-ap-manager-v<VERSION>.apk
+services:
+  apk:
+    build: docker
+    image: kaon-android-builder
+    platform: linux/amd64          # the Android build tools are x86-64 only
+    environment:
+      HOST_UID: ${HOST_UID:-}      # on Linux: give the outputs back to your user
+      HOST_GID: ${HOST_GID:-}
+    volumes:
+      - ..:/src                    # the whole repo: the Python app in app/ is packaged into the APK
+      - android-build-cache:/cache # Gradle and pip downloads, reused between builds
+
+volumes:
+  android-build-cache:

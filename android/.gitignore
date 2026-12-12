@@ -1,0 +1,8 @@
+# build outputs and caches
+/dist/
+/build/
+/app/build/
+/.gradle/
+/local.properties
+# release signing key (keep a backup elsewhere – updates must be signed with it)
+/signing/

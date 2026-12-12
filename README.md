@@ -5,9 +5,15 @@ A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh a
 ![SSIDs tab](docs/screenshot-ssids.png)
 
 ## Features
+- **Set up in the page.** There's no configuration file to edit. On the first start you create the app's login, then enter the APs' password on the **Settings** tab. See [Settings](#settings).
+- **Finds the APs by itself**
+  - By default, the app finds the APs from their own multicast announcements and looks again every 10 minutes. You can also enter fixed addresses instead.
+  - **Settings → APs on this network** lists every Kaon AP on the network with its MAC and mesh role, and shows which ones aren't managed yet.
+  - See [AP discovery](#ap-discovery) below.
+- **Mesh topology:** a drawing of the mesh: which AP hangs off which, wired or wireless backhaul with its signal strength, and the client devices on each AP. See [Mesh topology](#mesh-topology).
 - **Mesh-aware, master-only writes**
   - Each AP's name comes from `friendly` in `api/mesh`.
-  - Master or slave comes from `mode` in `api/mesh`. You can override it in the page or with `MASTER_HOST`.
+  - Master or slave comes from `mode` in `api/mesh`. You can override it in the page, or on the Settings tab.
   - Changes are written **to the master only**. The Kaon mesh then updates the slaves itself, which the firmware calls "mesh grouping".
   - While grouping runs, every AP refuses changes (HTTP 201 "mesh grouping"). The app waits and retries, does one change at a time, and shows a live log.
 - **Main Wi-Fi (base SSID)**
@@ -41,32 +47,72 @@ A small self-hosted web app for managing several **Kaon AR1344E** Wi-Fi 6 mesh a
 ```sh
 git clone https://github.com/trtk/AR1344_webadmin.git
 cd AR1344_webadmin
-cp .env.example .env        # set AP_HOSTS, AP_PASSWORD, UI_PASSWORD
 docker compose up -d --build
 ```
-Open `http://<docker-host>:8080` and sign in with `UI_USER` / `UI_PASSWORD`. The header shows the running version.
+Open `http://<docker-host>:8080`.
+1. **Create the app's login.** On the first start, the page asks for a user name and password. **Whoever opens the page first creates it**, so do this right after starting the container.
+2. **Settings tab:** enter the APs' web password. The APs are found automatically; their addresses can also be entered by hand.
+
+The container uses host networking, so it can find the APs (see [AP discovery](#ap-discovery)). The header shows the running version.
 
 **Updating:** run `git pull && docker compose up -d --build`. Plain `docker compose up -d` keeps running the old image.
+- **From version 13 or older:** your `.env` is imported once, on the first start, into the Settings page, so everything keeps working, including your login. After that the `.env` isn't read any more, and you can delete it. If your `.env` had no `UI_PASSWORD`, the page asks you to create a login.
 
-## Configuration (`.env`)
-| Variable | Default | Meaning |
+## Android app
+There's also a standalone Android app. It needs no server: the same code runs on the phone and talks to the APs directly. It finds the APs on the Wi-Fi by itself and has the same Settings tab. Build the APK in Docker with `docker compose -f android/docker-compose.yml run --rm --build apk`. See [android/README.md](android/README.md).
+
+## Settings
+Everything is set on the **Settings** tab and takes effect when you save it: no restart is needed.
+
+| Setting | Default | Meaning |
 |---|---|---|
-| `AP_HOSTS` | – | Comma-separated AP addresses |
-| `AP_USER` / `AP_PASSWORD` | `admin` / – | Web login of the APs (same on all) |
-| `UI_USER` / `UI_PASSWORD` | `admin` / – | Login for this app. **Set it.** An empty password means no login at all |
-| `MASTER_HOST` | – | Force the mesh master instead of detecting it |
-| `SSH_ENABLED` | `1` | Use SSH for status and client details |
-| `SSH_HOSTS` | all | Only these APs are contacted over SSH |
-| `SSH_USER` / `SSH_PASSWORD` | = AP login | SSH credentials |
-| `SSH_SHELL_ESCAPE` | `echo ; exec /bin/sh -i` | Command that leaves the Broadcom CLI for a real shell |
-| `SESSION_HOURS` | `12` | Login lifetime ("keep me signed in" = 30 days) |
-| `COOKIE_SECURE` | `0` | Set to `1` behind an HTTPS reverse proxy |
-| `GROUPING_WAIT` | `300` | Seconds to keep retrying while the mesh is grouping |
-| `SYNC_WAIT` | `300` | Seconds to wait for the slaves to follow the master |
-| `POLL_SECONDS` | `15` | Retry / check interval during mesh changes |
-| `PORT` | `8080` | Listen port. Change the `ports:` mapping in `docker-compose.yml` too |
+| Find the APs automatically / Use these addresses | automatic | Find the APs from their announcements, or a fixed list of addresses |
+| Search again every | 10 min | With automatic discovery: look for added APs (`0` = only at start) |
+| AP user name / password | `admin` / – | Web login of the APs, the same on all of them |
+| Mesh master | detected | Force the mesh master, only if detection picks the wrong AP |
+| Use SSH | on | For client details, AP status, link aggregation and VLANs |
+| SSH: only these APs | all | Only these APs are contacted over SSH |
+| SSH user name / password | = AP login | SSH credentials |
+| Command that opens a real shell | `echo ; exec /bin/sh -i` | Leaves the Broadcom CLI that SSH lands in |
+| Mesh changes: retry / wait / check every | 300 / 300 / 15 s | Timing of mesh-wide changes |
+| App login: user name and password | set on first start | Changing them needs the current password and signs out every other browser |
+| Sign-in lasts | 12 h | "Keep me signed in" lasts 30 days |
+| Served over HTTPS | off | Turn on behind an HTTPS reverse proxy (secure cookie) |
 
-The master choice and auto-sync settings are stored in `settings.json` in the `kaon-data` Docker volume.
+Where it's kept:
+- **Settings:** `config.json` in the `kaon-data` Docker volume. It holds the APs' password in plain text, because the app must send it to the APs. The app's own password is stored only as a hash (PBKDF2).
+- **Mesh master choice, auto-sync, LAG and VLAN settings:** `settings.json` in the same volume.
+
+Only two environment variables are still read: `PORT` (listen port, default `8080`) and `DATA_DIR` (default `/data`).
+
+## AP discovery
+The APs announce themselves with SSDP-style messages, the same format as UPnP discovery, on the Kaon "Garden" mesh protocol. They're sent to `239.255.255.250` on **UDP port 1933**, not the usual 1900. Each AP sends a burst about every 20 s, and also answers an `M-SEARCH` sent there within about 0.1 s.
+- **Identification:** a Kaon AP sends `Server: KaonMedia-Starter/…` and `NT: urn:com-kaonmedia:service:Garden-…`.
+- **Address and MAC:** the address is in `Location: http://<ip>:5533/…`. The first 12 hex digits of the `uuid` are the AP's MAC address.
+- **Mesh role:**
+  - The master sends `Garden-CfgMaster`, `M_Key: uuid:<mesh>` and `SEQ: … ConSlvNo/<n>`.
+  - It lists its slaves in `SList` as `01` plus the last octet of their address in hex, for example `0111` is `.17`.
+  - Slaves send `Garden-CfgSlave` and `SEQ: … ConMstr/uuid:<mesh>`.
+
+How the app uses it:
+- **Searching** takes about 5 s: the app sends a few `M-SEARCH` requests and collects the answers. If nothing answers, it listens for the announcements for up to 25 s.
+- **Master detection:** the role from discovery is also a fallback when `api/mesh` doesn't show which AP is the master.
+- **Automatic discovery** (the default):
+  - The app searches at start and adds new APs while running.
+  - The last result is kept in `settings.json`, so the app starts with it at once even before a search answers.
+  - An AP that disappears is dropped at the next restart.
+- **Docker:** multicast doesn't reach Docker's default bridge network, so `docker-compose.yml` uses `network_mode: host`. This works on a Linux Docker host on the APs' LAN.
+  - **Docker Desktop (Windows/macOS):** containers run in a VM. Host networking must be turned on under Settings → Resources → Network, and LAN multicast may still not reach the VM. If discovery finds nothing there, enter the APs' addresses on the Settings tab and switch back to the `ports:` mapping described in `docker-compose.yml`.
+  - The firewall of the Docker host must let in UDP port 1933.
+- **Command line:** `python app/discovery.py` prints what it finds.
+
+## Mesh topology
+The **Topology** tab draws the mesh as a tree, with the master on top and each slave under the AP it connects through.
+- **Links:** a solid line is a wired backhaul. A dashed line is wireless, labelled with the slave's signal: green at −59 dBm or better, red at −75 dBm or worse, orange in between (the same limits as the APs' own topology page).
+- **Client devices:** listed under the AP they're connected to, with band and signal. Hover over an AP or a device for details (BSSIDs, IP, rates). The mesh's own backhaul links are left out.
+- **Refresh:** every 30 s while the tab is open (can be turned off).
+
+The data comes from the master's `api/mesh/topology`, the source of the firmware's own "mesh Topology" page. It answers `{"out-body": [ … ]}` with one entry per AP: `index`, `parent`, `ip`, `name`, `uptype` (`master`, `WWan802.11` for wireless, `Ethernet` for wired), `rssi`, `bssid2` and `bssid5`. If no AP answers it, the tab draws the master with the others under it, from discovery, and marks the link types as unknown.
 
 ## How it talks to the APs
 - **Login:**
@@ -77,9 +123,10 @@ The master choice and auto-sync settings are stored in `settings.json` in the `k
 - **Refusals:** a refused change comes back as **HTTP 201** with `{"text": "..."}`, the same way the stock UI shows its alerts. "System setting is not applied during the mesh grouping" means a previous change is still spreading; the app waits and retries.
 - **Main SSID:** `GET`/`PUT /api/wireless`, the same request body the stock page sends. Radio settings are passed through unchanged.
 - **Names and roles:** `GET /api/mesh` (`friendly`, `mode`).
+- **Topology:** `GET /api/mesh/topology` on the master (see [Mesh topology](#mesh-topology)).
 - **Clients:** `GET /api/wlans/<radio>/clients`, plus `wlctl assoclist` / `sta_info` over SSH.
 - **Restart:** `POST /api/operation/reboot`.
-- **SSH:** SSH on these units lands in the Broadcom CMS CLI. The app opens an interactive session, sends `SSH_SHELL_ESCAPE`, then runs only read-only commands between markers.
+- **SSH:** SSH on these units lands in the Broadcom CMS CLI. The app opens an interactive session, sends the shell command from the Settings tab, then runs only read-only commands between markers.
 
 ## Link aggregation – how it works
 The firmware has `bonding.ko`, but its own LAG code only supports the WAN side. So the app builds the bond the Linux way:
@@ -111,7 +158,7 @@ Requirements and limits:
 - **Main SSID:** changing it on the master makes all clients reconnect. The slaves must follow through the mesh. If one stays offline, restart it or re-pair it with WPS.
 - **Extra slots and `br0`:** in the stock config only slot 2 (`wl0.3`) is attached to the LAN bridge `br0`. After enabling a slot, check with **Status (SSH)** that its interface is in `br0`.
 - **AP web server:** it's single-threaded. The app sends one request per AP at a time. Using the stock web UI at the same time may log you out there.
-- **HTTP:** the app serves plain HTTP. Use a reverse proxy for HTTPS, and keep `.env` private.
+- **HTTP:** the app serves plain HTTP. Use a reverse proxy for HTTPS. Keep the `kaon-data` volume private: it holds the APs' password.
 
 ## Development
 ```sh
@@ -119,10 +166,11 @@ python -m unittest discover -s tests -v
 ```
 The tests start fake APs (`tests/mock_ap.py`) and the server locally, so no hardware is needed. You can also run the UI against the fakes:
 ```sh
-MOCK_MASTER=1 python tests/mock_ap.py 18017 &      # login admin / secret
+MOCK_MASTER=1 MOCK_PEERS=127.0.0.1:18018 python tests/mock_ap.py 18017 &      # login admin / secret
 python tests/mock_ap.py 18018 &
-AP_HOSTS=127.0.0.1:18017,127.0.0.1:18018 AP_PASSWORD=secret UI_PASSWORD=ui DATA_DIR=/tmp/km SSH_ENABLED=0 python app/server.py
+DATA_DIR=/tmp/km python app/server.py
 ```
+Then create a login in the page, and on the Settings tab choose **Use these addresses** with `127.0.0.1:18017, 127.0.0.1:18018`, AP password `secret`, and SSH off.
 The app needs only the Python standard library. `paramiko` is used for SSH, and is installed in the Docker image.
 
 ## Disclaimer

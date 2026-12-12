@@ -6,3 +6,8 @@ data/
 docs/
 tests/
 **/__pycache__
+android/
+*.bin
+*.zip
+*.pcap
+*.pcapng

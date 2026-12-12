@@ -1,20 +1,10 @@
 """Kaon AP manager – small web app to read and configure the extra SSIDs of several Kaon AR1344E APs.
 
-Environment:
-  AP_HOSTS      comma separated, e.g. 192.168.1.11,192.168.1.12,192.168.1.13,192.168.1.14
-  AP_USER       web/SSH user on the APs (default: admin)
-  AP_PASSWORD   password (same on all APs)
-  SSH_USER / SSH_PASSWORD   optional, default to AP_USER / AP_PASSWORD
-  SSH_ENABLED   1/0 (default 1)
-  SSH_HOSTS     optional: only these APs are contacted over SSH (default: all)
-  SSH_SHELL_ESCAPE  command that leaves the CMS CLI (default: echo ; exec /bin/sh -i)
-  MASTER_HOST   optional: the mesh master (otherwise chosen in the UI or detected from api/mesh)
-  DATA_DIR      where settings.json is kept (default /data)
-  GROUPING_WAIT / SYNC_WAIT / POLL_SECONDS  timing of mesh changes (default 300 / 300 / 15 s)
-  UI_USER / UI_PASSWORD     login for this web app (strongly recommended; empty = no login)
-  SESSION_HOURS             how long a login lasts (default 12; "remember me" = 30 days)
-  COOKIE_SECURE             1 if the app is served over HTTPS (reverse proxy)
-  PORT          default 8080
+The settings (AP addresses or automatic discovery, AP and SSH login, the app's own login, timings) are
+made on the Settings page and kept in DATA_DIR/config.json – see appconfig.py. An old .env is imported
+once on the first start. Only these environment variables are still read:
+  PORT          listen port (default 8080)
+  DATA_DIR      where config.json and settings.json are kept (default /data)
 """
 import hmac
 import json
@@ -33,35 +23,46 @@ from kaon import BANDS, GUEST_SLOTS, MAIN_METHODS, METHODS, APError, KaonAP, ifa
 import ssh_shell  # noqa: E402
 import lag  # noqa: E402
 import vlan  # noqa: E402
+import discovery  # noqa: E402
 
-HOSTS = [h.strip() for h in os.environ.get("AP_HOSTS", "").split(",") if h.strip()]
-AP_USER = os.environ.get("AP_USER", "admin")
-AP_PASSWORD = os.environ.get("AP_PASSWORD", "")
-SSH_USER = os.environ.get("SSH_USER", AP_USER)
-SSH_PASSWORD = os.environ.get("SSH_PASSWORD", AP_PASSWORD)
-SSH_ENABLED = os.environ.get("SSH_ENABLED", "1") == "1" and ssh_shell.paramiko is not None
-# APs that have SSH enabled (default: all). e.g. SSH_HOSTS=192.168.1.13,192.168.1.14
-SSH_HOSTS = [h.strip() for h in os.environ.get("SSH_HOSTS", "").split(",") if h.strip()]
-MASTER_HOST = os.environ.get("MASTER_HOST", "").strip()  # optional override of mesh master detection
-UI_USER = os.environ.get("UI_USER", "admin")
-UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
+import appconfig  # noqa: E402
+
+# The configuration (see appconfig.py). These module values are replaced by apply_config() whenever the
+# settings are loaded or saved; everything reads them at the moment it needs them.
+_D = appconfig.DEFAULTS
+CONFIG = dict(_D)
+AUTO_HOSTS = True               # find the APs on the network
+HOSTS = []                      # the managed APs (changed in place: everything refers to this list)
+DISCOVERY_MINUTES = _D["discovery_minutes"]
+AP_USER = _D["ap_user"]
+AP_PASSWORD = ""
+SSH_USER = AP_USER
+SSH_PASSWORD = ""
+SSH_ENABLED = ssh_shell.paramiko is not None
+SSH_HOSTS = []                  # APs that have SSH enabled (empty: all)
+MASTER_HOST = ""                # optional override of mesh master detection
+UI_USER = _D["ui_user"]
+UI_PASSWORD_HASH = ""           # empty: not set up yet
+SESSION_HOURS = _D["session_hours"]
+COOKIE_SECURE = False
+GROUPING_WAIT = _D["grouping_wait"]   # s to keep retrying while the mesh is grouping
+SYNC_WAIT = _D["sync_wait"]           # s to wait for the slaves to follow the master
+POLL = float(_D["poll_seconds"])
+MAIN_SETTLE = float(os.environ.get("MAIN_SETTLE", "25"))      # s the master needs to restart Wi-Fi after a main change
 PORT = int(os.environ.get("PORT", "8080"))
-SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
-COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
-VERSION = "12"
+PLATFORM = "server"             # "android": run inside the app (android_main.py)
+EMBEDDED = False                # Android: no password login; the app hands its WebView a session
+VERSION = "14"
 COOKIE = "km_session"
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-APS = {h: KaonAP(h, AP_USER, AP_PASSWORD) for h in HOSTS}
+APS = {}     # host -> KaonAP
 ROLES = {}   # host -> "master" | "slave" | None, from the last summary
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
-SETTINGS = {"master": "", "enforce": False, "interval_min": 10, "lag": {}, "vlans": {}}
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+SETTINGS = {"master": "", "enforce": False, "interval_min": 10, "lag": {}, "vlans": {}, "discovered": []}
 ENFORCE_STATE = {"last_run": None, "last_result": None, "next_run": None}
-GROUPING_WAIT = int(os.environ.get("GROUPING_WAIT", "300"))   # s to keep retrying while the mesh is grouping
-SYNC_WAIT = int(os.environ.get("SYNC_WAIT", "300"))           # s to wait for the slaves to follow the master
-POLL = float(os.environ.get("POLL_SECONDS", "15"))
-MAIN_SETTLE = float(os.environ.get("MAIN_SETTLE", "25"))      # s the master needs to restart Wi-Fi after a main change
 POOL = ThreadPoolExecutor(max_workers=8)
 
 
@@ -157,7 +158,7 @@ def summary(host):
     res["name"] = mesh_field(mesh, "friendly", "friendly-name", "friendly_name", "friendlyname")
     res["mesh_mode"] = mesh_field(mesh, "mode")
     res["role"] = "master" if MASTER_HOST and host == MASTER_HOST else \
-        ("slave" if MASTER_HOST else detect_role(mesh))
+        ("slave" if MASTER_HOST else detect_role(mesh) or DISCOVERED["roles"].get(host))
     ROLES[host] = res["role"]
     try:
         res["main"] = ap.main_view(ap.get_wireless())
@@ -259,6 +260,172 @@ def clients(host):
     return res
 
 
+# ------------------------------------------------------------------ mesh topology
+TOPO_FIELDS = ("index", "parent", "ip", "name", "uptype", "rssi", "bssid2", "bssid5", "sn")
+
+
+def parse_topology(data):
+    """api/mesh/topology -> list of nodes. The firmware answers {"out-body": [{index, parent, ip, bssid2, bssid5,
+    uptype, name, rssi}, ...]} (uptype: "master", "WWan802.11" = wireless, "Ethernet" = wired); the -cvs variant
+    sends the same as CSV with a header line. Anything else gives [].
+
+    The first entry is always the answering AP itself, with uptype "master" – also on a slave, whose table
+    lists only itself. Only the mesh master lists the other APs. "join-list" gives each entry's relation to
+    every entry of the table: m = itself, p = its parent, c = a child, n = none."""
+    rows = []
+    if isinstance(data, str) and data.lstrip().startswith("index,"):
+        lines = [ln for ln in data.strip().splitlines() if ln.strip()]
+        head = [h.strip() for h in lines[0].split(",")]
+        rows = [dict(zip(head, [v.strip() for v in ln.split(",")])) for ln in lines[1:]]
+    else:
+        stack = [data]
+        while stack and not rows:
+            o = stack.pop(0)
+            if isinstance(o, list) and o and all(isinstance(x, dict) and "index" in x for x in o):
+                rows = o
+            elif isinstance(o, dict):
+                stack.extend(o.values())
+            elif isinstance(o, list):
+                stack.extend(o)
+    nodes = []
+    for r in rows:
+        n = {k: (str(r.get(k)).strip() if r.get(k) is not None else "") for k in TOPO_FIELDS}
+        rssi = n["rssi"]
+        n["rssi"] = int(rssi) if re.fullmatch(r"-?\d+", rssi) else None
+        up = n["uptype"].lower()
+        n["link"] = "root" if up == "master" else "wired" if up.startswith("eth") else \
+            "wireless" if ("802.11" in up or "wl" in up or "wireless" in up) else "unknown"
+        jl = r.get("join-list")
+        n["join"] = [str(x).strip() for x in jl] if isinstance(jl, list) else []
+        nodes.append(n)
+    idx = [n["index"] for n in nodes]
+    for n in nodes:              # parent missing: take it from join-list ("p")
+        if n["link"] != "root" and n["parent"] not in idx and "p" in n["join"]:
+            j = n["join"].index("p")
+            if j < len(nodes):
+                n["parent"] = nodes[j]["index"]
+    return nodes
+
+
+def _mac_tail(mac):
+    return (mac or "").lower().replace("-", ":")[-8:]       # last 3 bytes: the device part
+
+
+def is_mesh_mac(mac, ap_macs):
+    """Is this "client" really a mesh AP's backhaul link? Kaon APs use locally administered variants of
+    their 74:3a:ef MAC (e.g. ba:3a:ef:…, 02:3a:ef:…) for the backhaul, and their BSSIDs end like the AP MAC."""
+    m = (mac or "").lower().replace("-", ":")
+    if not MAC_RX.match(m):
+        return False
+    if m in ap_macs:
+        return True
+    first = int(m[:2], 16)
+    return bool(first & 2) and m[3:8] == "3a:ef"
+
+
+def _read_topology(host):
+    """(nodes, raw answers) of one AP's mesh table; nodes is [] if it has none."""
+    raw = {}
+    for path in ("api/mesh/topology", "api/mesh/topology-cvs"):
+        try:
+            st, data = APS[host].request("GET", path)
+        except APError as e:
+            raw[path] = {"_error": str(e)}
+            break
+        raw[path] = {"status": st, "data": data}
+        nodes = parse_topology(data) if st == 200 else []
+        if nodes:
+            return nodes, raw
+    return [], raw
+
+
+def topology(with_clients=False, with_raw=False):
+    """The mesh tree. Every AP's table is read. A table that lists other APs comes from the mesh master and
+    is the authority (the largest one, if several); a table with only the answering AP itself adds just its
+    details. Managed or discovered APs that no table places are put under the master with an unknown link.
+    Nodes are identified by their address: "id" = ip, "parent" = the parent's ip ("" for the root)."""
+    m = master()
+    order = ([m] if m in APS else []) + [h for h in HOSTS if h != m]
+    tables = dict(zip(order, POOL.map(_read_topology, order)))
+    disc = {a["ip"]: a for a in DISCOVERED["aps"]}
+    by_size = sorted(order, key=lambda h: (-len(tables[h][0]), h != m))
+    nodes, source, mesh_root = {}, None, None
+    for h in by_size:
+        rows = tables[h][0]
+        if len(rows) < 2:
+            continue                                     # only the AP itself: no links in it
+        ip_of = {}
+        for r in rows:                                   # the firmware's index -> address, within this table
+            ip_of.setdefault(r["index"], r["ip"])
+        for r in rows:
+            if not r["ip"]:
+                continue
+            is_root = r["link"] == "root"
+            parent = "" if is_root else ip_of.get(r["parent"], "")
+            if parent == r["ip"]:
+                parent = ""
+            cur = nodes.get(r["ip"])
+            if cur is None:
+                if is_root and mesh_root is None:
+                    mesh_root = r["ip"]
+                elif is_root:                            # the root of a second, smaller mesh table
+                    r = dict(r, link="unknown")
+                nodes[r["ip"]] = dict(r, parent=parent, listed_by=h)
+            elif not cur["parent"] and parent and cur["ip"] != mesh_root:
+                cur.update(parent=parent, link=r["link"], rssi=r["rssi"], uptype=r["uptype"])
+        source = source or h
+    for h in order:                                      # tables with only the AP itself: its details
+        for r in tables[h][0][:1] if len(tables[h][0]) == 1 else []:
+            cur = nodes.get(r["ip"])
+            if cur is None:
+                nodes[r["ip"]] = dict(r, parent="", link="unknown", rssi=None, uptype="", listed_by=None)
+            else:
+                for k in ("name", "bssid2", "bssid5", "sn"):
+                    cur[k] = cur[k] or r[k]
+    in_tables = {ip for ip, n in nodes.items() if n.get("listed_by")}
+    root = mesh_root or (m if m else None)
+    mesh = (disc.get(root) or {}).get("mesh")
+    extra = list(HOSTS) + [ip for ip, a in disc.items() if not mesh or a.get("mesh") in (None, "", mesh)]
+    for ip in extra:
+        if ip not in nodes:
+            nodes[ip] = {"index": "", "parent": "", "ip": ip, "name": "", "uptype": "", "rssi": None, "bssid2": "",
+                         "bssid5": "", "sn": "", "join": [], "link": "unknown", "listed_by": None}
+    if root in nodes and not mesh_root:
+        nodes[root]["link"] = "root"
+    for ip, n in nodes.items():
+        n["id"] = ip
+        if ip == root:
+            n["parent"] = ""
+        elif not n["parent"] or n["parent"] not in nodes:
+            n["parent"] = root if root in nodes else ""
+        n["managed"] = ip in APS
+        if mesh_root:
+            n["role"] = "master" if ip == mesh_root else "slave"
+        else:
+            n["role"] = ROLES.get(ip) or (disc.get(ip) or {}).get("role") or ("master" if ip == root else "slave")
+        n["mac"] = (disc.get(ip) or {}).get("mac") or ""
+        n["clients"] = []
+    res = {"source": source or ("discovery" if disc else "roles"), "master": m, "mesh_master": mesh_root,
+           "nodes": list(nodes.values()),
+           "unlisted": [ip for ip in nodes if ip not in in_tables and ip != root] if any(t[0] for t in tables.values()) else [],
+           "clients": with_clients, "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+    if with_raw:
+        res["raw"] = {h: t[1] for h, t in tables.items()}
+    if with_clients:
+        ap_macs = {x for n in nodes.values() for x in (n["bssid2"].lower(), n["bssid5"].lower(), n["mac"].lower()) if x}
+        tails = {_mac_tail(x) for x in ap_macs}
+        for c in POOL.map(clients, [h for h in HOSTS if h in nodes]):
+            node = nodes[c["host"]]
+            node["clients_ok"] = c["ok"]
+            node["clients_source"] = c["source"]
+            for x in c["clients"]:
+                if x.get("role") == "uplink" or is_mesh_mac(x["mac"], ap_macs) or _mac_tail(x["mac"]) in tails:
+                    continue
+                node["clients"].append({k: x.get(k) for k in ("mac", "ip", "name", "band", "ssid", "rssi", "iface",
+                                                               "tx_rate_mbps", "rx_rate_mbps", "connected_s")})
+    return res
+
+
 # ------------------------------------------------------------------ settings (persisted)
 def load_settings():
     try:
@@ -287,7 +454,161 @@ def master():
         return MASTER_HOST
     if SETTINGS.get("master") in APS:
         return SETTINGS["master"]
-    return next((h for h in HOSTS if ROLES.get(h) == "master"), None)
+    return next((h for h in HOSTS if ROLES.get(h) == "master"), None) or \
+        next((h for h in HOSTS if DISCOVERED["roles"].get(h) == "master"), None)
+
+
+# ------------------------------------------------------------------ AP discovery (multicast, see discovery.py)
+DISCOVERED = {"aps": [], "time": None, "error": None, "roles": {}}
+HOSTS_LOCK = threading.Lock()
+
+
+def add_hosts(new):
+    """Add APs at runtime (automatic discovery). HOSTS and APS are changed in place, as everything refers to them."""
+    with HOSTS_LOCK:
+        if not AUTO_HOSTS:
+            return []
+        added = [h for h in new if h not in APS]
+        for h in added:
+            APS[h] = KaonAP(h, AP_USER, AP_PASSWORD)
+        if added:
+            HOSTS[:] = sorted(set(HOSTS) | set(added), key=_host_key)
+        return added
+
+
+def _host_key(h):
+    parts = h.split(":")[0].split(".")
+    return [int(p) if p.isdigit() else 0 for p in parts] if len(parts) == 4 else [999], h
+
+
+def run_discovery(seconds=discovery.DEFAULT_SECONDS):
+    """Search the network for Kaon APs. With automatic discovery on, the APs found are added to the list."""
+    try:
+        aps = discovery.discover(seconds)
+        err = None
+    except OSError as e:
+        aps, err = [], f"discovery failed: {e} (multicast on UDP {discovery.PORT} must reach this host; " \
+                       "in Docker use host networking, as in docker-compose.yml)"
+    added = []
+    if aps:
+        DISCOVERED["roles"] = {a["ip"]: a["role"] for a in aps}
+        if AUTO_HOSTS:
+            added = add_hosts([a["ip"] for a in aps])
+            if [a["ip"] for a in aps] != SETTINGS.get("discovered"):
+                SETTINGS["discovered"] = [a["ip"] for a in aps]     # used at the next start until a scan answers
+                save_settings()
+    DISCOVERED.update(aps=aps, time=time.strftime("%Y-%m-%d %H:%M:%S"), error=err)
+    if added:
+        print(f"discovery: added {', '.join(added)}", file=sys.stderr)
+    return discovery_view(added)
+
+
+def discovery_view(added=()):
+    seen = {a["ip"] for a in DISCOVERED["aps"]}
+    return {"auto": AUTO_HOSTS, "time": DISCOVERED["time"], "error": DISCOVERED["error"], "added": list(added),
+            "aps": [dict(a, configured=a["ip"] in APS) for a in DISCOVERED["aps"]],
+            "missing": [h for h in HOSTS if DISCOVERED["time"] and h not in seen],
+            "meshes": sorted({a["mesh"] for a in DISCOVERED["aps"] if a.get("mesh")})}
+
+
+DISCOVERY_WAKE = threading.Event()       # set when the settings change: the loop looks at them again
+DISCOVERY_THREAD = {"t": None}
+
+
+def discovery_loop():
+    """Automatic discovery: search at start (again every 30 s until something answers), then every
+    DISCOVERY_MINUTES. Ends when automatic discovery is turned off."""
+    while AUTO_HOSTS:
+        DISCOVERY_WAKE.clear()
+        run_discovery()
+        if not DISCOVERED["aps"] and AUTO_HOSTS:
+            run_discovery(discovery.PASSIVE_SECONDS)
+        if not AUTO_HOSTS:
+            break
+        if not DISCOVERED["aps"]:
+            DISCOVERY_WAKE.wait(30)
+        elif DISCOVERY_MINUTES > 0:
+            DISCOVERY_WAKE.wait(DISCOVERY_MINUTES * 60)
+        else:
+            DISCOVERY_WAKE.wait()            # only at start: wait for a change of the settings
+    DISCOVERY_THREAD["t"] = None
+
+
+def start_discovery():
+    if AUTO_HOSTS and not (DISCOVERY_THREAD["t"] and DISCOVERY_THREAD["t"].is_alive()):
+        DISCOVERY_THREAD["t"] = threading.Thread(target=discovery_loop, daemon=True, name="discovery")
+        DISCOVERY_THREAD["t"].start()
+
+
+# ------------------------------------------------------------------ configuration (Settings page, appconfig.py)
+CONFIG_LOCK = threading.Lock()
+
+
+def apply_config(cfg):
+    """Make a configuration take effect at once: the module values, the AP list and their logins."""
+    global AUTO_HOSTS, DISCOVERY_MINUTES, AP_USER, AP_PASSWORD, SSH_USER, SSH_PASSWORD, SSH_ENABLED, SSH_HOSTS, \
+        MASTER_HOST, UI_USER, UI_PASSWORD_HASH, SESSION_HOURS, COOKIE_SECURE, GROUPING_WAIT, SYNC_WAIT, POLL
+    old = dict(CONFIG)
+    CONFIG.clear()
+    CONFIG.update(cfg)
+    AUTO_HOSTS = cfg["auto_hosts"]
+    DISCOVERY_MINUTES = float(cfg["discovery_minutes"])
+    AP_USER, AP_PASSWORD = cfg["ap_user"], cfg["ap_password"]
+    SSH_USER = cfg["ssh_user"] or AP_USER
+    SSH_PASSWORD = cfg["ssh_password"] or AP_PASSWORD
+    SSH_ENABLED = cfg["ssh_enabled"] and ssh_shell.paramiko is not None
+    SSH_HOSTS = list(cfg["ssh_hosts"])
+    ssh_shell.ESCAPE = cfg["ssh_escape"]
+    MASTER_HOST = cfg["master_host"]
+    UI_USER, UI_PASSWORD_HASH = cfg["ui_user"], cfg["ui_password_hash"]
+    SESSION_HOURS, COOKIE_SECURE = float(cfg["session_hours"]), cfg["cookie_secure"]
+    GROUPING_WAIT, SYNC_WAIT, POLL = int(cfg["grouping_wait"]), int(cfg["sync_wait"]), float(cfg["poll_seconds"])
+
+    if AUTO_HOSTS:
+        found = [a["ip"] for a in DISCOVERED["aps"]] or [h for h in SETTINGS.get("discovered", []) if isinstance(h, str)]
+        want = found if not old.get("auto_hosts") or not HOSTS else list(HOSTS)
+    else:
+        want = list(cfg["hosts"])
+    relogin = (old.get("ap_user"), old.get("ap_password")) != (AP_USER, AP_PASSWORD)
+    with HOSTS_LOCK:
+        for h in [h for h in APS if h not in want]:
+            APS.pop(h, None)
+            ROLES.pop(h, None)
+        for h in want:
+            if relogin or h not in APS:
+                APS[h] = KaonAP(h, AP_USER, AP_PASSWORD)
+        HOSTS[:] = sorted(set(want), key=_host_key) if AUTO_HOSTS else want
+    if SETTINGS.get("master") and SETTINGS["master"] not in APS:
+        SETTINGS["master"] = ""
+    DISCOVERY_WAKE.set()
+    start_discovery()
+
+
+def init_config():
+    """Load config.json (importing an old .env the first time) and apply it."""
+    cfg, note = appconfig.load(CONFIG_FILE)
+    if note:
+        print(f"settings: {note}", file=sys.stderr)
+    apply_config(cfg)
+
+
+def save_config(cfg):
+    """Store and apply a changed configuration. Returns an error message or None."""
+    with CONFIG_LOCK:
+        err = appconfig.save(CONFIG_FILE, cfg)
+        if err:
+            return err
+        apply_config(cfg)
+    return None
+
+
+def job_running():
+    cur = JOBS.get(CURRENT_JOB["id"])
+    return bool(cur and not cur.done)
+
+
+def needs_setup():
+    return not EMBEDDED and not UI_PASSWORD_HASH
 
 
 # ------------------------------------------------------------------ extra SSIDs: identical on every AP
@@ -694,7 +1015,7 @@ def vlan_job(persist):
         missing = [h for h in HOSTS if not ssh_ok(h)]
         if missing:
             job.add("refused: VLANs must be set on EVERY AP, otherwise clients of that SSID on an AP without "
-                    f"SSH land in the main LAN. No SSH for: {', '.join(missing)} (add them to SSH_HOSTS)", "err")
+                    f"SSH land in the main LAN. No SSH for: {', '.join(missing)} (Settings → SSH)", "err")
             return False
         job.add("VLANs: " + (", ".join(f"{i} → VLAN {v}" for i, v in sorted(ifmap.items())) or "none (removing all)"))
         pre = list(POOL.map(lambda h: vlan_status(h, ifmap), HOSTS))
@@ -822,8 +1143,8 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _user(self):
-        if not UI_PASSWORD:
-            return "anonymous"
+        if needs_setup():
+            return None          # no login created yet: only the setup form is served
         return session_user(self._cookie(COOKIE))
 
     def _set_cookie(self, value, max_age):
@@ -867,13 +1188,34 @@ class Handler(BaseHTTPRequestHandler):
         # --- public routes
         if method == "GET" and p == ["login"]:
             return self._redirect("/") if self._user() else self._static("login.html")
+        if method == "GET" and p == ["api", "setup"]:
+            return self._send(200, {"setup": needs_setup(), "version": VERSION})
+        if method == "POST" and p == ["api", "setup"]:
+            # first start: whoever opens the page first creates the app's login
+            b = self._body()
+            errs = appconfig.check_new_login(b.get("user"), b.get("password"))
+            if errs:
+                return self._send(400, {"ok": False, "errors": errs, "error": "; ".join(errs.values())})
+            with CONFIG_LOCK:
+                if not needs_setup():
+                    return self._send(409, {"ok": False, "error": "The login has already been created – sign in."})
+                cfg = dict(CONFIG, ui_user=str(b["user"]).strip(), ui_password_hash=appconfig.hash_password(str(b["password"])))
+                err = appconfig.save(CONFIG_FILE, cfg)
+                if err:
+                    return self._send(500, {"ok": False, "error": err})
+                apply_config(cfg)
+            print(f"settings: login created for {UI_USER!r} from {ip}", file=sys.stderr)
+            tok, ttl = new_session(UI_USER, bool(b.get("remember")))
+            return self._send(200, {"ok": True}, headers=[("Set-Cookie", self._set_cookie(tok, ttl))])
         if method == "POST" and p == ["api", "login"]:
+            if needs_setup():
+                return self._send(409, {"error": "No login has been created yet.", "setup": True})
             if too_many_fails(ip):
                 return self._send(429, {"error": "Too many failed logins – wait 5 minutes."})
             b = self._body()
             u_ok = hmac.compare_digest(str(b.get("user", "")).encode(), UI_USER.encode())
-            p_ok = hmac.compare_digest(str(b.get("password", "")).encode(), UI_PASSWORD.encode())
-            if not UI_PASSWORD or not (u_ok and p_ok):
+            p_ok = appconfig.check_password(str(b.get("password", "")), UI_PASSWORD_HASH)
+            if EMBEDDED or not (u_ok and p_ok):
                 add_fail(ip)
                 time.sleep(1)
                 return self._send(401, {"error": "Wrong user name or password"})
@@ -891,7 +1233,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and not p:
                 return self._static("index.html")
             if method == "GET" and p == ["api", "me"]:
-                return self._send(200, {"user": user, "login": bool(UI_PASSWORD), "version": VERSION})
+                return self._send(200, {"user": user, "login": not EMBEDDED, "version": VERSION})
             if p[:1] != ["api"]:
                 return self._send(404, {"error": "not found"})
             if method == "GET" and p == ["api", "config"]:
@@ -903,7 +1245,34 @@ class Handler(BaseHTTPRequestHandler):
                                                   for r, s in GUEST_SLOTS],
                                         "ssh": SSH_ENABLED, "ssh_hosts": [h for h in HOSTS if ssh_ok(h)],
                                         "password_set": bool(AP_PASSWORD), "master_host": MASTER_HOST or None, "version": VERSION, "user": user,
-                                        "login": bool(UI_PASSWORD)})
+                                        "login": not EMBEDDED, "auto_hosts": AUTO_HOSTS, "platform": PLATFORM})
+            # the Settings page (config.json)
+            if method == "GET" and p == ["api", "configuration"]:
+                return self._send(200, self._config_view())
+            if method == "PUT" and p == ["api", "configuration"]:
+                if job_running():
+                    return self._send(409, {"ok": False, "error": "A change on the APs is still running – save the settings when it has finished."})
+                b = self._body()
+                with CONFIG_LOCK:
+                    new, errs = appconfig.update(CONFIG, b, embedded=EMBEDDED)
+                    if errs:
+                        return self._send(400, {"ok": False, "errors": errs, "error": "; ".join(f"{k}: {v}" for k, v in errs.items())})
+                    login_changed = (new["ui_user"], new["ui_password_hash"]) != (CONFIG["ui_user"], CONFIG["ui_password_hash"])
+                    err = appconfig.save(CONFIG_FILE, new)
+                    if err:
+                        return self._send(500, {"ok": False, "error": err})
+                    apply_config(new)
+                headers = []
+                if login_changed:            # sign out everywhere else; this browser gets a new session
+                    with SESS_LOCK:
+                        SESSIONS.clear()
+                    tok, ttl = new_session(UI_USER, True)
+                    headers.append(("Set-Cookie", self._set_cookie(tok, ttl)))
+                return self._send(200, {"ok": True, **self._config_view()}, headers=headers)
+            # mesh topology (?clients=1: with the Wi-Fi clients of every AP)
+            if method == "GET" and p == ["api", "topology"]:
+                q = parse_qs(u.query)
+                return self._send(200, topology((q.get("clients") or ["0"])[0] == "1", (q.get("raw") or ["0"])[0] == "1"))
             # /api/ap/<host>/...
             if len(p) >= 4 and p[1] == "ap":
                 host = p[2]
@@ -913,7 +1282,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, summary(host))
                 if method == "GET" and p[3] == "diag":
                     if not ssh_ok(host):
-                        return self._send(200, {"ok": False, "output": "SSH not enabled for this AP (SSH_ENABLED / SSH_HOSTS)"})
+                        return self._send(200, {"ok": False, "output": "SSH not enabled for this AP (Settings → SSH)"})
                     ok, out = ssh_shell.run_script(host, SSH_USER, SSH_PASSWORD, ssh_shell.DIAG_SCRIPT)
                     return self._send(200, {"ok": ok, "output": out})
                 if method == "GET" and p[3] == "clients":
@@ -970,6 +1339,12 @@ class Handler(BaseHTTPRequestHandler):
                     if errs:
                         return self._send(400, {"ok": False, "error": "; ".join(errs)})
                     return self._send(200, set_one(host, r, s, ch))
+            # AP discovery
+            if method == "GET" and p == ["api", "discover"]:
+                return self._send(200, discovery_view())
+            if method == "POST" and p == ["api", "discover"]:
+                secs = float(self._body().get("seconds") or discovery.DEFAULT_SECONDS)
+                return self._send(200, run_discovery(max(1.0, min(60.0, secs))))
             # VLAN per extra SSID
             if method == "GET" and p == ["api", "vlan"]:
                 return self._send(200, {"config": SETTINGS.get("vlans", {}), "ssh_hosts": [h for h in HOSTS if ssh_ok(h)],
@@ -994,7 +1369,7 @@ class Handler(BaseHTTPRequestHandler):
                 if host not in APS:
                     return self._send(404, {"error": "unknown AP"})
                 if not ssh_ok(host):
-                    return self._send(400, {"ok": False, "error": "SSH is not enabled for this AP (SSH_HOSTS)"})
+                    return self._send(400, {"ok": False, "error": "SSH is not enabled for this AP (Settings → SSH)"})
                 if method == "GET" and action == "status":
                     try:
                         return self._send(200, {"ok": True, "config": lag_cfg(host), **lag_status(host)})
@@ -1096,6 +1471,11 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError) as e:
             return self._send(400, {"ok": False, "error": str(e)})
 
+    def _config_view(self):
+        return {"config": appconfig.public_view(CONFIG), "platform": PLATFORM, "embedded": EMBEDDED,
+                "ssh_available": ssh_shell.paramiko is not None, "hosts": HOSTS, "port": PORT,
+                "file": CONFIG_FILE, "job_running": job_running()}
+
     def do_GET(self):
         self._route("GET")
 
@@ -1106,17 +1486,24 @@ class Handler(BaseHTTPRequestHandler):
         self._route("POST")
 
 
-def main():
-    if not HOSTS:
-        sys.exit("AP_HOSTS is empty")
-    if not AP_PASSWORD:
-        print("WARNING: AP_PASSWORD not set", file=sys.stderr)
-    if not UI_PASSWORD:
-        print("WARNING: UI_PASSWORD not set – no login, the web UI is open to anyone on the network", file=sys.stderr)
+def start_background():
+    """Load the settings and start the background threads (also used by the Android app)."""
     load_settings()
-    threading.Thread(target=enforcer, daemon=True).start()
+    init_config()
+    threading.Thread(target=enforcer, daemon=True, name="enforcer").start()
+
+
+def main():
+    start_background()
+    if needs_setup():
+        print("No login yet: open the page and create one (the first visitor does it)", file=sys.stderr)
+    if AUTO_HOSTS:
+        print("finding the APs on the network (multicast UDP 1933)", file=sys.stderr)
+    elif not AP_PASSWORD:
+        print("WARNING: no AP password set – enter it on the Settings page", file=sys.stderr)
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print(f"Kaon manager v{VERSION} on :{PORT} for {', '.join(HOSTS)} (ssh={'on' if SSH_ENABLED else 'off'})", file=sys.stderr)
+    print(f"Kaon manager v{VERSION} on :{PORT} for {', '.join(HOSTS) or 'APs found on the network'} "
+          f"(ssh={'on' if SSH_ENABLED else 'off'})", file=sys.stderr)
     srv.serve_forever()
 
 

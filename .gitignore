@@ -1,9 +1,9 @@
 # secrets / local config
 .env
 *.env
-!.env.example
 data/
 settings.json
+config.json
 
 # python
 __pycache__/
@@ -15,3 +15,11 @@ venv/
 .vscode/
 .idea/
 .DS_Store
+
+# network captures (contain other devices on the network)
+*.pcap
+*.pcapng
+
+# firmware dumps (contain the APs' keys) and archives
+*.bin
+*.zip

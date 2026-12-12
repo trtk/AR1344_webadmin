@@ -3,11 +3,23 @@ services:
     build: .
     container_name: kaon-manager
     restart: unless-stopped
-    env_file: .env
-    ports:
-      - "8080:8080"
+    # All settings are made on the app's Settings page and kept in the kaon-data volume.
+    # An old .env is read only once, on the first start of version 14, to import its settings;
+    # delete it afterwards. Without a .env the app starts with the setup page.
+    env_file:
+      - path: .env
+        required: false
+    # Host networking: AP discovery needs the APs' multicast on UDP 1933, which doesn't reach
+    # Docker's default bridge network. The app listens on the host's port 8080 directly
+    # (set PORT under "environment:" to change it), so no "ports:" mapping is used.
+    # Docker Desktop (Windows/macOS) runs containers in a VM: host networking there must be enabled
+    # (Settings → Resources → Network) and LAN multicast may still not arrive. If so, enter the APs'
+    # addresses on the Settings page, and replace the line below with:
+    #   ports:
+    #     - "8080:8080"
+    network_mode: host
     volumes:
-      - kaon-data:/data     # settings.json (mesh master, auto-sync)
+      - kaon-data:/data     # config.json (settings) and settings.json (mesh master, auto-sync, LAG, VLANs)
 
 volumes:
   kaon-data:

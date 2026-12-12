@@ -81,12 +81,43 @@
   .xtable td, .xtable th { padding-left: 4px; padding-right: 4px; }
   .xtable .sub { font-size: 11px; color: var(--warn); white-space: normal; }
   details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .disc td, .disc th { white-space: nowrap; }
+  [hidden] { display: none !important; }
+  input[type=radio], input[type=checkbox] { padding: 0; margin: 2px 0 0; accent-color: var(--accent); }
+  .banner { border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent);
+            border-radius: 10px; padding: 10px 16px; margin-bottom: 18px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  /* settings */
+  .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 12px 22px; }
+  .sgrid label input:not([type=checkbox]):not([type=radio]), .sgrid label textarea, .sgrid label select { width: 100%; }
+  textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; resize: vertical; }
+  .help { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .ferr { font-size: 12px; color: var(--bad); }
+  .ferr:empty { display: none; }
+  .radios { display: flex; flex-direction: column; gap: 6px; }
+  .radios label { flex-direction: row; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; }
+  .radios label span { display: block; }
+  .savebar { position: sticky; bottom: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 18px;
+             display: flex; gap: 12px; align-items: center; flex-wrap: wrap; box-shadow: 0 -2px 10px rgba(0,0,0,.06); }
+  /* topology */
+  .topo-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); min-height: 160px; }
+  .topo-wrap svg { display: block; margin: 0 auto; }
+  .topo-wrap text { fill: var(--text); font: 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .topo-wrap .t-muted { fill: var(--muted); font-size: 11px; }
+  .topo-wrap .t-name { font-weight: 650; font-size: 13px; }
+  .topo-wrap .card { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+  .topo-wrap .card.master { stroke: var(--accent); stroke-width: 2; }
+  .topo-wrap .card.unmanaged { stroke-dasharray: 4 3; }
+  .topo-wrap .cbox { fill: color-mix(in srgb, var(--panel) 55%, transparent); stroke: var(--line); }
+  .topo-wrap .lbl { fill: var(--panel); stroke: none; }
+  .legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: var(--muted); align-items: center; margin-top: 8px; }
+  .legend svg { vertical-align: middle; margin-right: 4px; }
+  a { color: var(--accent); }
 </style>
 </head>
 <body>
 <header>
   <h1>Kaon AP manager</h1>
-  <nav class="tabs"><button data-tab="ssids" class="active">SSIDs</button><button data-tab="clients">Clients</button><button data-tab="lag">Link aggregation</button></nav>
+  <nav class="tabs"><button data-tab="ssids" class="active">SSIDs</button><button data-tab="clients">Clients</button><button data-tab="topology">Topology</button><button data-tab="lag">Link aggregation</button><button data-tab="settings">Settings</button></nav>
   <span class="muted" id="meta"></span>
   <span class="sp"></span>
   <button id="refresh">Refresh</button>
@@ -95,6 +126,7 @@
   <button id="logout" hidden>Sign out</button>
 </header>
 <main>
+<div class="banner" id="banner" hidden><span id="banner-text"></span><button data-goto="settings">Open Settings</button></div>
 <div id="tab-ssids">
   <section class="panel row" style="align-items:center;padding:10px 18px">
     <label style="flex-direction:row;align-items:center;gap:10px;font-size:13px;color:var(--text)"><b>Mesh master</b>
@@ -163,6 +195,100 @@
       and only use it on an AP whose uplink is wired (normally the master).</div>
   </section>
   <div class="grid" id="lag-aps"></div>
+</div>
+<div id="tab-topology" hidden>
+  <section class="panel">
+    <div class="row" style="align-items:center;margin-bottom:10px">
+      <h2 style="margin:0">Mesh topology</h2><span class="sp" style="flex:1"></span>
+      <label class="chk"><input type="checkbox" id="t-clients" checked> Show client devices</label>
+      <label class="chk"><input type="checkbox" id="t-auto" checked> Auto refresh (30 s)</label>
+    </div>
+    <div class="topo-wrap" id="t-draw"><div class="muted" style="padding:16px">Loading…</div></div>
+    <div class="legend">
+      <span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="currentColor" stroke-width="3"/></svg>wired backhaul</span>
+      <span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--ok)" stroke-width="3" stroke-dasharray="6 4"/></svg>wireless, ≥ −59 dBm</span>
+      <span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--warn)" stroke-width="3" stroke-dasharray="6 4"/></svg>−60 … −74 dBm</span>
+      <span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--bad)" stroke-width="3" stroke-dasharray="6 4"/></svg>≤ −75 dBm</span>
+      <span><svg width="34" height="10"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--muted)" stroke-width="2" stroke-dasharray="2 4"/></svg>link not known</span>
+      <span class="sp" style="flex:1"></span><span id="t-meta"></span>
+    </div>
+    <div id="t-notes" style="font-size:13px;margin-top:6px"></div>
+  </section>
+</div>
+<div id="tab-settings" hidden>
+  <section class="panel">
+    <div class="row" style="align-items:center;margin-bottom:8px">
+      <h2 style="margin:0">Access points</h2>
+    </div>
+    <div class="sgrid">
+      <div>
+        <div class="radios">
+          <label><input type="radio" name="s-mode" id="s-auto" value="auto"><span><b>Find the APs automatically</b>
+            <span class="help">From their multicast announcements. New APs are added by themselves; good when the APs get their addresses by DHCP.</span></span></label>
+          <label><input type="radio" name="s-mode" id="s-fixed" value="fixed"><span><b>Use these addresses</b>
+            <span class="help">A fixed list. Use it when discovery can't reach the APs (e.g. Docker without host networking).</span></span></label>
+        </div>
+      </div>
+      <div>
+        <label id="s-hosts-l">AP addresses <textarea id="s-hosts" rows="3" placeholder="192.168.1.11, 192.168.1.12, …"></textarea>
+          <span class="ferr" data-f="hosts"></span></label>
+        <label id="s-disc-l">Search again every (minutes, 0 = only at start) <input type="number" id="s-discovery_minutes" min="0" max="1440">
+          <span class="ferr" data-f="discovery_minutes"></span></label>
+      </div>
+    </div>
+    <div class="sgrid" style="margin-top:12px">
+      <label>AP user name <input type="text" id="s-ap_user" autocomplete="off"><span class="help">The web login of the APs, the same on all of them.</span></label>
+      <label>AP password <input type="password" id="s-ap_password" autocomplete="new-password"><span class="help" id="s-ap_password-h"></span></label>
+      <label>Mesh master (optional) <input type="text" id="s-master_host" placeholder="detected automatically">
+        <span class="help">Only if detection picks the wrong AP.</span><span class="ferr" data-f="master_host"></span></label>
+    </div>
+    <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">
+      <div class="row" style="align-items:center;margin-bottom:6px">
+        <b style="font-size:13px">APs on this network</b><span class="sp" style="flex:1"></span>
+        <button id="disc-scan">Search now</button>
+      </div>
+      <div id="disc-body" class="muted" style="font-size:13px">Not searched yet.</div>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>SSH</h2>
+    <div class="help" style="margin:-6px 0 10px">Used for client details, AP status, link aggregation and VLANs. SSH must be switched on in the APs.</div>
+    <label class="chk"><input type="checkbox" id="s-ssh_enabled"> Use SSH</label>
+    <div class="sgrid" id="s-ssh-box">
+      <label>Only these APs (empty = all) <input type="text" id="s-ssh_hosts" placeholder="all APs"><span class="ferr" data-f="ssh_hosts"></span></label>
+      <label>SSH user name <input type="text" id="s-ssh_user" placeholder="same as the AP user" autocomplete="off"></label>
+      <label>SSH password <input type="password" id="s-ssh_password" autocomplete="new-password"><span class="help" id="s-ssh_password-h"></span>
+        <span class="chk" style="font-size:12px" id="s-ssh-clear-l"><input type="checkbox" id="s-ssh_password_clear"> use the AP password again</span></label>
+      <label>Command that opens a real shell <input type="text" id="s-ssh_escape" class="mono">
+        <span class="help">Leaves the APs' own command menu. Change only if SSH status doesn't work.</span></label>
+    </div>
+    <div class="err" id="s-ssh-missing" hidden style="font-size:13px;margin-top:6px">SSH isn't available in this installation (paramiko is missing).</div>
+  </section>
+  <section class="panel">
+    <h2>Mesh changes</h2>
+    <div class="sgrid">
+      <label>Keep retrying while the mesh is grouping (s) <input type="number" id="s-grouping_wait" min="10" max="3600"><span class="ferr" data-f="grouping_wait"></span></label>
+      <label>Wait for the slaves to follow (s) <input type="number" id="s-sync_wait" min="10" max="3600"><span class="ferr" data-f="sync_wait"></span></label>
+      <label>Check every (s) <input type="number" id="s-poll_seconds" min="0.5" max="300" step="0.5"><span class="ferr" data-f="poll_seconds"></span></label>
+    </div>
+  </section>
+  <section class="panel" id="s-login-panel">
+    <h2>App login</h2>
+    <div class="sgrid">
+      <label>User name <input type="text" id="s-ui_user" autocomplete="username"><span class="ferr" data-f="ui_user"></span></label>
+      <label>New password <input type="password" id="s-ui_password" autocomplete="new-password" placeholder="unchanged if empty"><span class="ferr" data-f="ui_password"></span></label>
+      <label>Repeat the new password <input type="password" id="s-ui_password2" autocomplete="new-password"></label>
+      <label>Current password <input type="password" id="s-ui_password_current" autocomplete="current-password" placeholder="needed to change the login">
+        <span class="ferr" data-f="ui_password_current"></span></label>
+      <label>Sign-in lasts (hours) <input type="number" id="s-session_hours" min="1" max="720"><span class="help">"Keep me signed in" lasts 30 days.</span><span class="ferr" data-f="session_hours"></span></label>
+      <label class="chk" style="align-self:end"><input type="checkbox" id="s-cookie_secure"> Served over HTTPS (reverse proxy)</label>
+    </div>
+  </section>
+  <div class="savebar">
+    <button class="primary" id="s-save">Save settings</button><button id="s-reset">Undo changes</button>
+    <span id="s-res" style="font-size:13px"></span><span class="sp" style="flex:1"></span>
+    <span class="muted" style="font-size:12px" id="s-file"></span>
+  </div>
 </div>
 <div id="tab-clients" hidden>
   <section class="panel">
@@ -396,7 +522,7 @@ async function loadVlanStatus() {
                    a.leaks.length ? `<span class="err">still in main LAN: ${esc(a.leaks.join(", "))}</span>` : ""].filter(Boolean);
     return `<div>${who}: ${parts.join(" · ") || '<span class="muted">no VLANs</span>'}${extra.length ? ' <span class="muted">· ' + extra.join(" · ") + "</span>" : ""}</div>`;
   }).join("");
-  if (!VLAN.all_ssh) out.innerHTML += '<div class="err">Not every AP has SSH enabled – VLANs can only be applied when all APs are in SSH_HOSTS.</div>';
+  if (!VLAN.all_ssh) out.innerHTML += '<div class="err">Not every AP has SSH enabled – VLANs can only be applied when SSH is on for all APs (Settings → SSH).</div>';
 }
 
 function vlanForm() {
@@ -552,7 +678,7 @@ function renderLagCards() {
       <button class="danger" data-lag="remove">Remove bond</button>
       <button data-lag="status">Refresh status</button>
     </div>
-    <div class="results mono lagres"></div>` : '<div class="muted">SSH is not enabled for this AP (add it to SSH_HOSTS).</div>'}
+    <div class="results mono lagres"></div>` : '<div class="muted">SSH is not enabled for this AP (Settings → SSH).</div>'}
   </section>`).join("");
   CFG.hosts.forEach(loadLag);
 }
@@ -655,14 +781,29 @@ $("#restart-all").onclick = () => {
 };
 
 let TAB = "ssids", CLIENTS = {}, AUTO = null;
-document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => {
-  TAB = b.dataset.tab;
-  document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("active", x === b));
-  $("#tab-ssids").hidden = TAB !== "ssids"; $("#tab-clients").hidden = TAB !== "clients"; $("#tab-lag").hidden = TAB !== "lag";
-  if (TAB === "clients" && !Object.keys(CLIENTS).length) loadClients();
-  if (TAB === "lag" && !LAG_LOADED) { LAG_LOADED = true; renderLagCards(); }
-});
-$("#refresh").onclick = () => { if (TAB === "clients") return loadClients(); if (TAB === "lag") return CFG.hosts.forEach(loadLag); CFG.hosts.forEach(loadAP); loadExtra(); };
+const TABS = ["ssids", "clients", "topology", "lag", "settings"];
+function showTab(name) {
+  if (!TABS.includes(name)) name = "ssids";
+  TAB = name;
+  document.querySelectorAll("nav.tabs button").forEach(x => x.classList.toggle("active", x.dataset.tab === name));
+  for (const t of TABS) $("#tab-" + t).hidden = t !== name;
+  if (location.hash.slice(1) !== name) history.replaceState(null, "", name === "ssids" ? location.pathname : "#" + name);
+  if (!CFG) return;
+  if (name === "clients" && !Object.keys(CLIENTS).length) loadClients();
+  if (name === "lag" && !LAG_LOADED) { LAG_LOADED = true; renderLagCards(); }
+  if (name === "topology") loadTopology();
+  if (name === "settings" && !SCFG) loadSettings();
+}
+document.querySelectorAll("nav.tabs button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g) showTab(g.dataset.goto); });
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+$("#refresh").onclick = () => {
+  if (TAB === "clients") return loadClients();
+  if (TAB === "lag") return CFG.hosts.forEach(loadLag);
+  if (TAB === "topology") return loadTopology();
+  if (TAB === "settings") return loadSettings();
+  CFG.hosts.forEach(loadAP); loadExtra();
+};
 
 const dur = s => s == null ? "" : s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m" : Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h";
 const bytes = b => b == null ? "" : b < 1e6 ? (b / 1e3).toFixed(0) + " kB" : b < 1e9 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e9).toFixed(2) + " GB";
@@ -705,12 +846,238 @@ $("#c-mesh").onchange = renderClients;
 $("#c-filter").oninput = renderClients;
 $("#c-auto").onchange = e => { clearInterval(AUTO); if (e.target.checked) AUTO = setInterval(() => TAB === "clients" && loadClients(), 30000); };
 
+// ---------------------------------------------------------------- AP discovery (on the Settings page)
+let DISC = null;
+async function discover() {
+  const body = $("#disc-body"), btn = $("#disc-scan");
+  btn.disabled = true;
+  body.innerHTML = `<span class="muted">Searching… (a few seconds; up to 25 s if the APs only announce themselves)</span>`;
+  const r = await api("POST", "/api/discover", {}).catch(e => ({ error: String(e) }));
+  btn.disabled = false;
+  DISC = r;
+  renderDiscovery(r);
+  if (r.added?.length) {     // automatic discovery: the server added APs – show them
+    body.insertAdjacentHTML("afterbegin", `<div class="okc">Added ${r.added.map(esc).join(", ")} – reloading…</div>`);
+    setTimeout(() => location.reload(), 1500);
+  }
+}
+function renderDiscovery(r) {
+  const body = $("#disc-body");
+  if (r.error && !r.aps?.length) { body.innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+  if (!r.aps?.length) {
+    body.innerHTML = `<span class="err">No Kaon AP answered.</span> <span class="muted">This ${CFG.platform === "android" ? "phone" : "server"} must be in the same network as the APs` +
+      (CFG.platform === "android" ? " (on the Wi-Fi, not mobile data)." : ", and receive multicast on UDP port 1933: in Docker, the container needs host networking (as in docker-compose.yml), and the host's firewall must let that port in. Docker Desktop may not pass LAN multicast at all; then enter the addresses yourself.") + `</span>`;
+    return;
+  }
+  const fixed = $("#s-fixed").checked, listed = new Set(splitHosts($("#s-hosts").value));
+  const rows = r.aps.map(a => `<tr><td>${fixed ? `<input type="checkbox" class="d-pick" value="${esc(a.ip)}" ${listed.has(a.ip) || !listed.size ? "checked" : ""}>` : ""}</td>
+    <td class="mono">${esc(a.ip)}</td><td class="mono">${esc(a.mac || "")}</td>
+    <td>${a.role ? `<span class="role ${a.role === "master" ? "master" : ""}">${a.role === "master" ? "Master" : "Slave"}</span>` : ""}</td>
+    <td class="mono">${esc(a.mesh || "")}</td><td class="mono">${esc(a.firmware || "")}</td>
+    <td>${a.configured ? '<span class="badge on">managed</span>' : '<span class="badge">not managed</span>'}</td></tr>`).join("");
+  let hint = "";
+  if (r.missing?.length)
+    hint += `<div class="note">Managed but not found now: ${r.missing.map(esc).join(", ")} (switched off, restarting, or another address).</div>`;
+  if (r.meshes?.length > 1)
+    hint += `<div class="note">The APs belong to ${r.meshes.length} different meshes – this app expects one mesh.</div>`;
+  body.className = "";
+  body.innerHTML = `<div style="overflow-x:auto"><table class="disc"><thead><tr><th></th><th>Address</th><th>MAC</th><th>Role</th><th>Mesh</th><th>Firmware</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div>${hint}
+    <div class="row" style="align-items:center;margin-top:8px">
+      ${fixed ? '<button id="d-use">Put the ticked APs in the address list</button>' : ""}
+      <span class="muted" style="font-size:12px">${r.auto ? "Automatic discovery is on: the APs found are managed by themselves. " : ""}Searched ${esc(r.time || "")}.</span></div>`;
+  const use = $("#d-use");
+  if (use) use.onclick = () => {
+    const picked = [...document.querySelectorAll(".d-pick:checked")].map(x => x.value);
+    if (!picked.length) return;
+    $("#s-hosts").value = picked.join(", ");
+    settingsChanged();
+  };
+}
+$("#disc-scan").onclick = () => discover();
+
+// ---------------------------------------------------------------- Settings (config.json on the server)
+let SCFG = null;
+const splitHosts = v => String(v || "").split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+const NUM_FIELDS = ["discovery_minutes", "grouping_wait", "sync_wait", "poll_seconds", "session_hours"];
+const TXT_FIELDS = ["ap_user", "master_host", "ssh_user", "ssh_escape", "ui_user"];
+
+async function loadSettings() {
+  SCFG = await api("GET", "/api/configuration");
+  if (SCFG.error) { $("#s-res").innerHTML = `<span class="err">${esc(SCFG.error)}</span>`; return; }
+  fillSettings();
+  if (!DISC) {
+    const d = await api("GET", "/api/discover");
+    if (d.time) { DISC = d; renderDiscovery(d); }
+  }
+}
+function fillSettings() {
+  const c = SCFG.config;
+  $("#s-auto").checked = c.auto_hosts; $("#s-fixed").checked = !c.auto_hosts;
+  $("#s-hosts").value = (c.hosts.length ? c.hosts : c.auto_hosts ? SCFG.hosts : []).join(", ");
+  for (const k of NUM_FIELDS) $("#s-" + k).value = c[k];
+  for (const k of TXT_FIELDS) $("#s-" + k).value = c[k] ?? "";
+  $("#s-ssh_hosts").value = c.ssh_hosts.join(", ");
+  $("#s-ssh_enabled").checked = c.ssh_enabled; $("#s-cookie_secure").checked = c.cookie_secure;
+  for (const k of ["ap_password", "ssh_password", "ui_password", "ui_password2", "ui_password_current"]) $("#s-" + k).value = "";
+  $("#s-ssh_password_clear").checked = false;
+  $("#s-ap_password").placeholder = c.ap_password_set ? "•••••• (unchanged if empty)" : "not set yet";
+  $("#s-ap_password-h").innerHTML = c.ap_password_set ? "" : '<span class="err">Needed to manage the APs.</span>';
+  $("#s-ssh_password").placeholder = c.ssh_password_set ? "•••••• (unchanged if empty)" : "same as the AP password";
+  $("#s-ssh-clear-l").hidden = !c.ssh_password_set;
+  $("#s-login-panel").hidden = SCFG.embedded;
+  $("#s-ssh-missing").hidden = SCFG.ssh_available;
+  $("#s-file").textContent = SCFG.embedded ? "" : "Saved in " + SCFG.file;
+  document.querySelectorAll(".ferr").forEach(e => e.textContent = "");
+  $("#s-res").textContent = "";
+  settingsChanged();
+}
+function settingsChanged() {
+  const auto = $("#s-auto").checked;
+  $("#s-hosts-l").hidden = auto; $("#s-disc-l").hidden = !auto;
+  $("#s-ssh-box").hidden = !$("#s-ssh_enabled").checked;
+  if (DISC) renderDiscovery(DISC);
+}
+document.querySelectorAll('input[name="s-mode"], #s-ssh_enabled').forEach(e => e.onchange = settingsChanged);
+$("#s-reset").onclick = () => SCFG && fillSettings();
+$("#s-save").onclick = async () => {
+  const res = $("#s-res");
+  document.querySelectorAll(".ferr").forEach(e => e.textContent = "");
+  const b = { auto_hosts: $("#s-auto").checked, hosts: splitHosts($("#s-hosts").value), ssh_hosts: splitHosts($("#s-ssh_hosts").value),
+              ssh_enabled: $("#s-ssh_enabled").checked, cookie_secure: $("#s-cookie_secure").checked,
+              ssh_password_clear: $("#s-ssh_password_clear").checked };
+  if (b.auto_hosts && !$("#s-hosts").value.trim()) delete b.hosts;
+  for (const k of NUM_FIELDS) b[k] = Number($("#s-" + k).value);
+  for (const k of TXT_FIELDS) b[k] = $("#s-" + k).value.trim();
+  for (const k of ["ap_password", "ssh_password"]) if ($("#s-" + k).value) b[k] = $("#s-" + k).value;
+  if (SCFG.embedded) { delete b.ui_user; delete b.session_hours; delete b.cookie_secure; }
+  else if ($("#s-ui_password").value || b.ui_user !== SCFG.config.ui_user) {
+    if ($("#s-ui_password").value !== $("#s-ui_password2").value) {
+      document.querySelector('.ferr[data-f="ui_password"]').textContent = "the two new passwords are not the same"; return; }
+    b.ui_password = $("#s-ui_password").value; b.ui_password_current = $("#s-ui_password_current").value;
+  }
+  $("#s-save").disabled = true; res.innerHTML = '<span class="muted">Saving…</span>';
+  const r = await api("PUT", "/api/configuration", b);
+  $("#s-save").disabled = false;
+  if (!r.ok) {
+    for (const [f, m] of Object.entries(r.errors || {})) { const e = document.querySelector(`.ferr[data-f="${f}"]`); if (e) e.textContent = m; }
+    res.innerHTML = `<span class="err">Not saved: ${esc(r.error)}</span>`;
+    return;
+  }
+  res.innerHTML = '<span class="okc">Saved – in effect now. Reloading…</span>';
+  setTimeout(() => { location.hash = "settings"; location.reload(); }, 900);
+};
+
+// ---------------------------------------------------------------- Topology
+let TOPO = null, TOPO_BUSY = false, TOPO_TIMER = null;
+const linkColor = n => n.link === "wired" ? "var(--text)" : n.link !== "wireless" ? "var(--muted)"
+  : n.rssi == null ? "var(--muted)" : n.rssi >= -59 ? "var(--ok)" : n.rssi <= -75 ? "var(--bad)" : "var(--warn)";
+const cliColor = r => r == null ? "var(--muted)" : r >= -60 ? "var(--ok)" : r >= -72 ? "var(--warn)" : "var(--bad)";
+
+async function loadTopology() {
+  if (TOPO_BUSY) return;
+  TOPO_BUSY = true;
+  const withClients = $("#t-clients").checked;
+  try {
+    if (!TOPO && withClients) { TOPO = await api("GET", "/api/topology"); drawTopology(); }   // quick first picture
+    const t = await api("GET", "/api/topology" + (withClients ? "?clients=1" : ""));
+    if (t.nodes) { TOPO = t; drawTopology(); }
+    else $("#t-notes").innerHTML = `<span class="err">${esc(t.error || "topology not available")}</span>`;
+  } finally { TOPO_BUSY = false; }
+}
+function drawTopology() {
+  const t = TOPO, wrap = $("#t-draw"), showCli = $("#t-clients").checked && t.clients;
+  if (!t.nodes.length) { wrap.innerHTML = '<div class="muted" style="padding:16px">No APs yet – see Settings.</div>'; return; }
+  const CW = 210, CH = 62, GAPX = 26, GAPY = 70, CLH = 20, CLP = 8, MAXCL = 12;
+  const byIdx = new Map(t.nodes.map(n => [n.id, { ...n, kids: [] }]));
+  const loops = n => { const seen = new Set([n.id]); for (let p = byIdx.get(n.parent); p; p = byIdx.get(p.parent)) { if (seen.has(p.id)) return true; seen.add(p.id); } return false; };
+  const roots = [];
+  for (const n of byIdx.values()) (byIdx.has(n.parent) && n.parent !== n.id && !loops(n) ? byIdx.get(n.parent).kids : roots).push(n);
+  roots.sort((a, b) => (b.link === "root") - (a.link === "root"));
+  const cl = n => showCli ? n.clients.slice(0, MAXCL) : [];
+  const blockH = n => CH + (cl(n).length ? CLP + cl(n).length * CLH + (n.clients.length > MAXCL ? CLH : 0) + 4 : 0);
+  const levelH = [];
+  const width = (n, d) => { n.depth = d; levelH[d] = Math.max(levelH[d] || 0, blockH(n));
+    n.w = Math.max(CW + GAPX, n.kids.reduce((s, k) => s + width(k, d + 1), 0)); return n.w; };
+  let total = 0; for (const r of roots) total += width(r, 0);
+  const place = (n, left) => { n.x = left + n.w / 2; let l = left; for (const k of n.kids) { place(k, l); l += k.w; } };
+  let left = 0; for (const r of roots) { place(r, left); left += r.w; }
+  const levelY = []; let y = 16; for (let d = 0; d < levelH.length; d++) { levelY[d] = y; y += levelH[d] + GAPY; }
+  const W = Math.max(total, CW + 40), H = y - GAPY + 16;
+  const all = [...byIdx.values()];
+  let links = "", cards = "";
+  for (const n of all) {
+    n.y = levelY[n.depth];
+    for (const k of n.kids) {
+      const x1 = n.x, y1 = n.y + blockH(n), x2 = k.x, y2 = levelY[k.depth], my = (y1 + y2) / 2;
+      const dash = k.link === "wireless" ? 'stroke-dasharray="7 5"' : k.link === "wired" ? "" : 'stroke-dasharray="2 5"';
+      links += `<path d="M${x1},${y1} C${x1},${my} ${x2},${my} ${x2},${y2}" fill="none" stroke="${linkColor(k)}" stroke-width="${k.link === "wired" ? 3 : 2.5}" ${dash}/>`;
+      const lab = k.link === "wired" ? "wired" : k.link === "wireless" ? (k.rssi != null ? `${k.rssi} dBm` : "wireless") : "?";
+      const lx = (x1 + x2) / 2, ly = my;
+      links += `<rect class="lbl" x="${lx - 30}" y="${ly - 9}" width="60" height="18" rx="9"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" style="fill:${linkColor(k)};font-weight:600;font-size:11px">${esc(lab)}</text>`;
+    }
+  }
+  for (const n of all) {
+    const x = n.x - CW / 2, y = n.y, isM = n.role === "master";
+    const title = n.name || apName(n.ip) || n.ip;
+    const tip = [`${n.name || ""} ${n.ip}`, n.mac && "MAC " + n.mac, n.sn && "S/N " + n.sn, n.bssid5 && "BSSID 5 GHz " + n.bssid5, n.bssid2 && "BSSID 2.4 GHz " + n.bssid2,
+                 n.link === "wireless" && n.rssi != null ? `uplink RSSI ${n.rssi} dBm` : "", n.managed ? "" : "not managed by this app"].filter(Boolean).join("\n");
+    const sub = `${title !== n.ip ? n.ip + " · " : ""}${isM ? "Master" : "Slave"}${t.clients ? ` · ${n.clients.length} client${n.clients.length === 1 ? "" : "s"}` : ""}`;
+    cards += `<g><title>${esc(tip)}</title>
+      <rect class="card ${isM ? "master" : ""} ${n.managed ? "" : "unmanaged"}" x="${x}" y="${y}" width="${CW}" height="${CH}" rx="10"/>
+      <text class="t-name" x="${x + 14}" y="${y + 24}">${esc(title.length > 26 ? title.slice(0, 25) + "…" : title)}</text>
+      <text class="t-muted" x="${x + 14}" y="${y + 44}">${esc(sub)}</text>
+      ${isM ? `<text x="${x + CW - 12}" y="${y + 24}" text-anchor="end" style="fill:var(--accent);font-size:11px;font-weight:650">★</text>` : ""}</g>`;
+    const cs = cl(n);
+    if (cs.length) {
+      const by = y + CH + CLP - 4, bh = blockH(n) - CH - CLP + 4;
+      cards += `<rect class="cbox" x="${x + 8}" y="${by}" width="${CW - 16}" height="${bh}" rx="6"/>`;
+      cs.forEach((c, i) => {
+        const cy = by + 14 + i * CLH, label = c.name || c.ip || c.mac;
+        const band = c.band ? (c.band.startsWith("5") ? "5G" : "2.4G") : "";
+        const ctip = [c.name, c.ip, c.mac, c.ssid && "SSID " + c.ssid, c.band, c.rssi != null && `RSSI ${c.rssi} dBm`,
+                      c.tx_rate_mbps != null && `${c.tx_rate_mbps}/${c.rx_rate_mbps ?? "?"} Mbps`].filter(Boolean).join("\n");
+        cards += `<g><title>${esc(ctip)}</title><circle cx="${x + 20}" cy="${cy - 4}" r="4" fill="${cliColor(c.rssi)}"/>
+          <text x="${x + 30}" y="${cy}" style="font-size:11.5px">${esc(label.length > 19 ? label.slice(0, 18) + "…" : label)}</text>
+          <text class="t-muted" x="${x + CW - 14}" y="${cy}" text-anchor="end">${esc(band)}${c.rssi != null ? " " + c.rssi : ""}</text></g>`;
+      });
+      if (n.clients.length > MAXCL) cards += `<text class="t-muted" x="${x + 30}" y="${by + 14 + cs.length * CLH}">+ ${n.clients.length - MAXCL} more (Clients tab)</text>`;
+    }
+  }
+  wrap.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Mesh topology">${links}${cards}</svg>`;
+  const src = t.source === "discovery" || t.source === "roles"
+    ? `<span class="note">The APs didn't report a topology, so this is drawn from ${t.source === "discovery" ? "the discovery data" : "the roles"}; link types are not known.</span>`
+    : `From the master's mesh table (${esc(t.source)})`;
+  $("#t-meta").innerHTML = `${src} · ${esc(t.time)}`;
+  const notes = [];
+  if (t.mesh_master && t.master && t.mesh_master !== t.master)
+    notes.push(`<div class="warnbox">The mesh reports <b>${esc(apName(t.mesh_master) || t.mesh_master)}</b> (${esc(t.mesh_master)}) as its master,
+      but this app is set to use ${esc(apName(t.master) || t.master)} (${esc(t.master)}). Mesh-wide changes are written to the app's master,
+      so choose ${esc(t.mesh_master)} under <b>Mesh master</b> on the <a href="#ssids">SSIDs tab</a>${CFG.master_host ? " (it is fixed on the Settings tab)" : ""}.</div>`);
+  if (t.unlisted?.length) notes.push(`<div class="note">Not in any AP's mesh table, so drawn under the master with an unknown link: ${t.unlisted.map(h => esc(apName(h) || h)).join(", ")}.
+    <a href="/api/topology?raw=1" target="_blank">What the APs answered</a></div>`);
+  if (t.clients) {
+    const bad = t.nodes.filter(n => n.managed && n.clients_ok === false).map(n => n.name || n.ip);
+    if (bad.length) notes.push(`<div class="note">No client data from ${bad.map(esc).join(", ")}.</div>`);
+  }
+  if (t.nodes.some(n => !n.managed)) notes.push('<div class="muted">Dashed outline: an AP in the mesh that this app doesn\'t manage (add it in Settings).</div>');
+  $("#t-notes").innerHTML = notes.join("");
+}
+$("#t-clients").onchange = () => { TOPO = null; loadTopology(); };
+function topoTimer() { clearInterval(TOPO_TIMER); if ($("#t-auto").checked) TOPO_TIMER = setInterval(() => TAB === "topology" && !document.hidden && loadTopology(), 30000); }
+$("#t-auto").onchange = topoTimer;
+topoTimer();
+
 (async () => {
   CFG = await api("GET", "/api/config");
   for (const r of [0, 1]) $(`#m${r}-method`).innerHTML = CFG.main_methods.map(m => `<option>${esc(m)}</option>`).join("");
   if (CFG.login) { $("#who").textContent = CFG.user; $("#logout").hidden = false; }
   $("#logout").onclick = async () => { await api("POST", "/api/logout", {}); location.href = "/login"; };
-  $("#meta").textContent = `v${CFG.version} · ${CFG.hosts.length} APs · SSH on ${CFG.ssh_hosts.length}${CFG.password_set ? "" : " · AP_PASSWORD not set!"}`;
+  $("#meta").textContent = `v${CFG.version} · ${CFG.hosts.length ? CFG.hosts.length + " APs · SSH on " + CFG.ssh_hosts.length : "no APs yet"}`;
+  const problems = [];
+  if (!CFG.password_set) problems.push("The APs' password is not set yet.");
+  if (!CFG.hosts.length) problems.push(CFG.auto_hosts ? "No APs found on the network yet." : "No APs configured.");
+  if (problems.length) { $("#banner-text").textContent = problems.join(" "); $("#banner").hidden = false; }
   SETTINGS = await api("GET", "/api/settings"); showEnforce();
   $("#aps").innerHTML = CFG.hosts.map(card).join("");
   updateMaster();
@@ -719,6 +1086,10 @@ $("#c-auto").onchange = e => { clearInterval(AUTO); if (e.target.checked) AUTO =
     SETTINGS = { ...SETTINGS, ...(await api("PUT", "/api/settings", { master: e.target.value })) };
     updateMaster(); markDiffs(); MAIN_FILLED = false; fillMain(); loadExtra();
   };
+  const first = location.hash.slice(1) || (!CFG.hosts.length || !CFG.password_set ? "settings" : "ssids");
+  showTab(first);
+  if (first === "settings" && !CFG.hosts.length) discover();
+  if (!CFG.hosts.length) return;
   CFG.hosts.forEach(loadAP);
   setTimeout(loadExtra, 1500);   // after the first summaries so a detected master is known
   const cur = await api("GET", "/api/jobs/current").catch(() => ({}));

@@ -25,28 +25,49 @@
            background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .6; cursor: default; }
   .err { color: var(--bad); min-height: 20px; margin-top: 12px; font-size: 13px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <form id="f" autocomplete="on">
   <h1>Kaon AP manager</h1>
-  <p class="sub">Sign in to manage your access points.</p>
+  <p class="sub" id="sub">Sign in to manage your access points.</p>
   <label>User name <input type="text" name="user" id="user" autocomplete="username" required autofocus></label>
   <label>Password <input type="password" name="password" id="password" autocomplete="current-password" required></label>
+  <label id="repeat-l" hidden>Repeat the password <input type="password" id="repeat" autocomplete="new-password"></label>
   <label class="chk"><input type="checkbox" id="remember"> Keep me signed in for 30 days</label>
   <button id="go">Sign in</button>
   <div class="err" id="err"></div>
 </form>
 <script>
+let SETUP = false;
+(async () => {
+  // first start: no login exists yet – whoever opens the page first creates it
+  const s = await fetch("/api/setup").then(r => r.json()).catch(() => ({}));
+  if (!s.setup) return;
+  SETUP = true;
+  document.title = "Set up – Kaon AP manager";
+  sub.textContent = "Welcome! Create the login for this app. Next, you'll enter your APs' login on the Settings page.";
+  user.value = "admin";
+  password.autocomplete = "new-password";
+  password.placeholder = "at least 8 characters";
+  document.getElementById("repeat-l").hidden = false;
+  repeat.required = true;
+  go.textContent = "Create login";
+  password.focus();
+})();
+
 document.getElementById("f").onsubmit = async e => {
   e.preventDefault();
-  const go = document.getElementById("go"), err = document.getElementById("err");
-  go.disabled = true; err.textContent = "";
+  err.textContent = "";
+  if (SETUP && password.value !== repeat.value) { err.textContent = "The two passwords are not the same."; repeat.select(); return; }
+  go.disabled = true;
   try {
-    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await fetch(SETUP ? "/api/setup" : "/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ user: user.value.trim(), password: password.value, remember: remember.checked }) });
-    if (r.ok) { location.href = "/"; return; }
+    if (r.ok) { location.href = SETUP ? "/#settings" : "/"; return; }
     const d = await r.json().catch(() => ({}));
+    if (r.status === 409) { location.reload(); return; }    // setup state changed meanwhile
     err.textContent = d.error || "Sign-in failed (HTTP " + r.status + ")";
     password.select();
   } catch (x) { err.textContent = "Cannot reach the server"; }

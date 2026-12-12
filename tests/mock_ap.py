@@ -2,7 +2,8 @@
 
 Usage: MOCK_MASTER=1 python3 mock_ap.py <port>      (login admin / secret)
 Implements: auth/token, wlans/<r>/guests/<s>[/clients], wlans/<r>/clients, wireless,
-mesh (friendly/mode), device, schedule/guest, device/info/arptable, operation/reboot.
+mesh (friendly/mode), device, schedule/guest, device/info/arptable, operation/reboot,
+mesh/topology (master only; MOCK_PEERS=ip:port,... lists the slaves, the first one wired, the others wireless).
 Set MOCK_SYNC=1 on slaves to copy the master's settings MOCK_SYNC_DELAY s (default 12) after a change
 (via the MOCK_SHARED file). MOCK_GROUP_SECS (default 0): after a change on the master, every AP refuses
 writes for that long with HTTP 201 "mesh grouping", like the real firmware.
@@ -57,6 +58,15 @@ class H(BaseHTTPRequestHandler):
         if p=='api/device/info/arptable':
             if not self.authed(True): return self.redirect()
             return self.out(200,{"arp":[{"ipaddress":"192.168.1.77","macaddress":"aa:bb:cc:00:11:20"}]})
+        if p=='api/mesh/topology':
+            if not self.authed(True): return self.redirect()
+            if not MASTER: return self.out(200,{"out-body":[]})
+            peers=[x for x in os.environ.get('MOCK_PEERS','').split(',') if x]
+            nodes=[{"index":"1","parent":"0","ip":"127.0.0.1:"+sys.argv[1],"bssid2":"74:3a:ef:00:00:01","bssid5":"74:3a:ef:00:00:02","uptype":"master","name":"Living room","rssi":" "}]
+            for i,peer in enumerate(peers):
+                nodes.append({"index":str(i+2),"parent":"1","ip":peer,"bssid2":"74:3a:ef:00:01:%02x"%i,"bssid5":"74:3a:ef:00:02:%02x"%i,
+                              "uptype":"Ethernet" if i==0 else "WWan802.11","name":"AP-"+peer.rsplit(':',1)[-1],"rssi":" " if i==0 else str(-61-17*(i-1))})
+            return self.out(200,{"out-body":nodes})
         if p in('api/mesh','api/device'):
             if not self.authed(True): return self.redirect()
             return self.out(200,{"mesh":{"friendly":("Living room" if MASTER else "AP-"+sys.argv[1]),"mode":"Master" if MASTER else "Repeater","mesh-uptype":"Wireless"}} if p=='api/mesh' else {"device":{"model":"AR1344E"}})
